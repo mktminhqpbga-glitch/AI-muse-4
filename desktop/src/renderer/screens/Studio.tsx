@@ -7,7 +7,7 @@ import { focusComposer, getDraft, setDraft, useDraft } from "../lib/composer";
 import { useJobList } from "../lib/jobs";
 import { useUi } from "../lib/store";
 import { cx } from "../lib/ui";
-import { Composer, useAttach } from "./Composer";
+import { attachFiles, Composer } from "./Composer";
 import { JobCard } from "./JobCard";
 import { ChainCard } from "./Extend";
 import { t } from "@shared/i18n";
@@ -32,7 +32,6 @@ export function Studio() {
   const atBottom = useRef(true);
   const [showJump, setShowJump] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const attach = useAttach();
   const items = useMemo(() => [...list.items].reverse(), [list.items]);
   // A Kéo dài chain is one card at the place of its newest step (screens §11.5), not one card per step.
   const newestOfChain = useMemo(() => {
@@ -85,15 +84,8 @@ export function Studio() {
       e.preventDefault();
       setDragging(false);
       const files = Array.from(e.dataTransfer.files);
-      // Hỏi đáp takes every dropped file (each refused one is reported by name); media keeps the first picture.
-      if (getDraft().kind === "chat") {
-        void (async () => {
-          for (const f of files) await attach(f);
-        })();
-        return;
-      }
-      const f = files.find((x) => x.type.startsWith("image/"));
-      if (f) void attach(f);
+      const attachments = getDraft().kind === "chat" ? files : files.filter((file) => file.type.startsWith("image/") || file.type === "video/mp4" || /\.(png|jpe?g|webp|mp4)$/i.test(file.name));
+      void attachFiles(attachments);
     },
   };
 

@@ -31,6 +31,7 @@ export interface Draft {
   referenceMedia?: "image" | "video";
   /** R10 — 0–REF_MAX_PER_JOB reference images, in the order they were added. */
   references: RefView[];
+  pendingAttachments: number;
   repeat: number;
   accountPref: string;
   /** rev 6 — Nơi tạo (only for video). */
@@ -41,7 +42,7 @@ export interface Draft {
   focusTick: number;
 }
 
-let draft: Draft = { prompt: "", kind: "image", mode: "text", references: [], repeat: 1, accountPref: "auto", site: "muse", chatFiles: [], conversation: null, focusTick: 0 };
+let draft: Draft = { prompt: "", kind: "image", mode: "text", references: [], pendingAttachments: 0, repeat: 1, accountPref: "auto", site: "muse", chatFiles: [], conversation: null, focusTick: 0 };
 const subs = new Set<() => void>();
 
 export function getDraft(): Draft {

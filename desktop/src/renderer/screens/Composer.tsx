@@ -37,15 +37,16 @@ function readDataUrl(file: File): Promise<string> {
 }
 
 export async function attachFile(file: File): Promise<RefView | null> {
-  const p = window.muse?.pathForFile(file);
   try {
-    if (p) return await call<RefView>("reference.addPath", { filePath: p });
+    const p = window.muse?.pathForFile(file);
+    if (p) return await call<RefView>("reference.addPath", { filePath: p }, { quiet: true });
     if (file.size > 20 * 1024 * 1024) {
       pushToast({ tone: "danger", title: t("Tệp tham chiếu lớn hơn 20 MB") });
       return null;
     }
-    return await call<RefView>("reference.addBytes", { data: await readDataUrl(file), name: file.name || t("Ảnh dán") });
-  } catch {
+    return await call<RefView>("reference.addBytes", { data: await readDataUrl(file), name: file.name || t("Ảnh dán") }, { quiet: true });
+  } catch (e) {
+    pushToast({ tone: "danger", title: t("Không đính kèm được “{name}”", { name: file.name || t("Ảnh dán") }), body: e instanceof Error ? e.message : undefined }, 8000);
     return null;
   }
 }
@@ -83,26 +84,35 @@ export function addChatFile(ref: RefView): void {
   setDraft({ chatFiles: [...d.chatFiles, ref] });
 }
 
-export function useAttach() {
-  return async (file: File) => {
-    if (getDraft().kind === "chat") {
-      const ref = await attachChatFile(file);
-      if (ref) addChatFile(ref);
-      return;
-    }
-    const ref = await attachFile(file);
-    if (!ref) return;
-    const d = getDraft();
-    if (d.references.some((r) => r.id === ref.id)) return; // the same picture twice
-    if (d.references.length >= REF_MAX_PER_JOB) {
-      pushToast({ tone: "info", title: t("Tối đa {REF_MAX_PER_JOB} ảnh tham chiếu cho một lượt", { REF_MAX_PER_JOB }) }, 3500);
-      return;
-    }
-    if (d.mode === "text") pushToast({ tone: "info", title: t("Đã chuyển sang “Từ ảnh”"), body: t("Ảnh sẽ dùng làm tham chiếu cho lượt tiếp theo.") }, 3500);
-    if (d.references.length === REF_SOFT_MAX) pushToast({ tone: "info", title: t("Trên {REF_SOFT_MAX} ảnh, Muse có thể bỏ sót ảnh", { REF_SOFT_MAX }), body: t("Thử thật: 10 ảnh vẫn đủ; 15 ảnh Muse chuyển sang ghép phẳng, không có tiếng.") }, 5000);
-    const video = ref.mime === "video/mp4";
-    setDraft({ references: [...d.references, ref], mode: "reference", ...(video ? { kind: "video", site: "muse", referenceMedia: "video" } : {}) });
-  };
+async function attachToDraft(file: File, chat: boolean): Promise<void> {
+  if (chat) {
+    const ref = await attachChatFile(file);
+    if (ref) addChatFile(ref);
+    return;
+  }
+  const ref = await attachFile(file);
+  if (!ref) return;
+  const d = getDraft();
+  if (d.references.some((r) => r.id === ref.id)) return; // the same picture twice
+  if (d.references.length >= REF_MAX_PER_JOB) {
+    pushToast({ tone: "info", title: t("Tối đa {REF_MAX_PER_JOB} ảnh tham chiếu cho một lượt", { REF_MAX_PER_JOB }) }, 3500);
+    return;
+  }
+  if (d.mode === "text") pushToast({ tone: "info", title: t("Đã chuyển sang “Từ ảnh”"), body: t("Ảnh sẽ dùng làm tham chiếu cho lượt tiếp theo.") }, 3500);
+  if (d.references.length === REF_SOFT_MAX) pushToast({ tone: "info", title: t("Trên {REF_SOFT_MAX} ảnh, Muse có thể bỏ sót ảnh", { REF_SOFT_MAX }), body: t("Thử thật: 10 ảnh vẫn đủ; 15 ảnh Muse chuyển sang ghép phẳng, không có tiếng.") }, 5000);
+  const video = ref.mime === "video/mp4";
+  setDraft({ references: [...d.references, ref], mode: "reference", ...(video ? { kind: "video", site: "muse", referenceMedia: "video" } : {}) });
+}
+
+export async function attachFiles(files: File[]): Promise<void> {
+  if (!files.length) return;
+  const { kind, pendingAttachments } = getDraft();
+  setDraft({ pendingAttachments: pendingAttachments + 1 });
+  try {
+    for (const file of files) await attachToDraft(file, kind === "chat");
+  } finally {
+    setDraft({ pendingAttachments: getDraft().pendingAttachments - 1 });
+  }
 }
 
 function ChatFileChip({ file, index, onRemove }: { file: RefView; index: number; onRemove: () => void }) {
@@ -137,7 +147,6 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const ta = useRef<HTMLTextAreaElement | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
-  const attach = useAttach();
   const chat = d.kind === "chat";
 
   // Toasts stack above the composer instead of over its send button (Chrome.tsx reads --composer-clear).
@@ -183,6 +192,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 
   const check = chat ? validateChatPrompt(d.prompt) : validatePrompt(d.prompt);
   const blockReason = useMemo(() => {
+    if (d.pendingAttachments) return t("Đang đọc tệp");
     if (!d.prompt.trim()) return chat ? t("Nhập câu hỏi trước khi gửi") : t("Nhập mô tả trước khi gửi");
     if (!check.ok) return t("reason" in check ? check.reason : check.error);
     if (!supported) return chat ? t("Hỏi đáp chưa được kiểm trên phiên bản Muse hiện tại") : t("Chưa hỗ trợ trên phiên bản Muse hiện tại");
@@ -190,10 +200,10 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     if (d.mode === "reference" && !d.references.length) return editVideo ? t("Thêm video MP4") : t("Thêm ảnh tham chiếu");
     if (editVideo && !d.references.some((r) => r.mime === "video/mp4")) return t("Thêm video MP4");
     return null;
-  }, [d.prompt, d.mode, d.references, supported, check, site, editVideo, chat, convBusy]);
+  }, [d.pendingAttachments, d.prompt, d.mode, d.references, supported, check, site, editVideo, chat, convBusy]);
 
   const send = async () => {
-    if (sending || blockReason) return;
+    if (sending || blockReason || getDraft().pendingAttachments) return;
     setSending(true);
     const sentPrompt = d.prompt;
     try {
@@ -246,7 +256,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
       const f = item.getAsFile();
       if (f) {
         e.preventDefault();
-        void attach(f);
+        void attachFiles([f]);
       }
     }
   };
@@ -353,9 +363,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
             onChange={(e) => {
               const files = Array.from(e.target.files ?? []);
               e.target.value = "";
-              void (async () => {
-                for (const f of files) await attach(f);
-              })();
+              void attachFiles(files);
             }}
           />
           <div role="radiogroup" aria-label={t("Loại")} className="inline-flex h-10 items-center rounded-full bg-ink/5 p-1">
@@ -445,7 +453,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
               title={blockReason ?? t("Gửi (Enter)")}
               className="flex size-12 items-center justify-center rounded-full bg-ink text-on-ink shadow-lg transition-transform duration-150 hover:scale-[1.03] active:scale-95 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:scale-100"
             >
-              {sending ? <Loader2 className="size-5 animate-spin" /> : <ArrowUp className="size-5" strokeWidth={2.4} />}
+              {sending || d.pendingAttachments > 0 ? <Loader2 className="size-5 animate-spin" /> : <ArrowUp className="size-5" strokeWidth={2.4} />}
             </button>
           </div>
         </div>
