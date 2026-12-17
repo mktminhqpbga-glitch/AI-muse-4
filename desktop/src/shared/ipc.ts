@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { REF_MAX_PER_JOB } from "./constants";
+import { DEFAULT_MUSE_PROMPTS, validMusePromptTemplate, type MusePromptKey } from "./musePrompts";
 
 // IPC contract (spec §4.6). The main process validates every payload with these schemas; unknown commands are rejected (AC-SEC-02).
 
@@ -78,6 +79,7 @@ export const COMMANDS = {
 
   "batch.parse": z.object({ text: z.string().max(5_000_000), fileName: z.string().max(300).optional(), baseDir: z.string().max(1000).optional(), defaults: z.object({ kind, mode, repeat: z.number().int().min(1).max(4) }) }),
   "batch.pickFile": z.object({}),
+  "batch.pickReferenceDir": z.object({}),
   "batch.pickReference": z.object({}),
   "batch.saveDraft": z.object({ id: z.string().max(100).nullable().optional(), name: z.string().max(120), settings: batchSettings, rows: z.array(rowSchema).max(5000) }),
   "batch.start": z.object({ id }),
@@ -180,7 +182,7 @@ export const COMMANDS = {
   "library.get": z.object({ assetId: id }),
 
   "settings.set": z.object({
-    key: z.enum(["perAccountConcurrency", "globalConcurrency", "preSubmitRetries", "notifications", "launchAtLogin", "displayMode", "onboardingStep", "riskAccepted", "lastRoute", "closeToTrayExplained", "extendMaxSteps", "bridgeHttpEnabled", "concurrencyUiPages", "language", "updateCheck"]),
+    key: z.enum(["perAccountConcurrency", "globalConcurrency", "preSubmitRetries", "notifications", "launchAtLogin", "displayMode", "onboardingStep", "riskAccepted", "lastRoute", "closeToTrayExplained", "extendMaxSteps", "bridgeHttpEnabled", "concurrencyUiPages", "language", "updateCheck", "musePrompts"]),
     value: z.union([z.number(), z.boolean(), z.string().max(300)]),
   }),
   "settings.pickLibraryDir": z.object({}),
@@ -307,6 +309,7 @@ export type CommandName = keyof typeof COMMANDS;
 export type CommandInput<K extends CommandName> = z.infer<(typeof COMMANDS)[K]>;
 
 export const SETTINGS_VALIDATORS: Record<string, z.ZodTypeAny> = {
+  musePrompts: z.partialRecord(z.enum(Object.keys(DEFAULT_MUSE_PROMPTS) as MusePromptKey[]), z.string().refine(validMusePromptTemplate)),
   /** Build 1.0 key kept for old clients; the per-account cap now lives on each account (R98). */
   perAccountConcurrency: z.number().int().min(1).max(20),
   /** Build 2.0 R99 — app total over both paths. */

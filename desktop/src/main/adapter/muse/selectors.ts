@@ -1,4 +1,4 @@
-import type { JobKind, JobMode } from "../../../shared/types";
+import type { JobKind } from "../../../shared/types";
 export { buildMuseExtendMessage, MUSE_EXTEND_TEMPLATE_VERSION } from "../../../shared/museExtend";
 
 // The ONLY place that knows Muse's web URLs, selectors, texts and prompt templates (AGENTS.md).
@@ -92,14 +92,7 @@ export function classifyMuseReply(text: string): MuseReplyClass {
   return "unknown";
 }
 
-/** Muse picks the mode from the message itself (no mode buttons). */
-export function buildMessage(kind: JobKind, mode: JobMode, prompt: string, referenceMedia?: "image" | "video"): string {
-  if (kind === "video" && mode === "reference" && referenceMedia === "video") return `Edit the attached video according to this request and return the edited MP4 video, not a still image. Use the uploaded video as the source, not a newly imagined scene: ${prompt}`;
-  if (kind === "image" && mode === "text") return `Generate an image: ${prompt}`;
-  if (kind === "image" && mode === "reference") return `Edit the attached image: ${prompt}`;
-  if (kind === "video" && mode === "text") return `Generate a short video: ${prompt}`;
-  return `Animate the attached image into a short video, using it as the first frame: ${prompt}`;
-}
+export { buildMessage } from "../../../shared/musePrompts";
 
 export const CHROME_UA = (chromeVersion: string) =>
   `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion.split(".")[0]}.0.0.0 Safari/537.36`;

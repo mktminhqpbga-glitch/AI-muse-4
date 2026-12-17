@@ -9,6 +9,7 @@ export interface SubmitSpec {
   kind: JobKind;
   mode: JobMode;
   prompt: string;
+  sentPrompt?: string;
   referencePaths: string[];
   referenceMedia?: "image" | "video";
 }

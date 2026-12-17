@@ -1,4 +1,5 @@
 import type { SecretStore } from "../shared/platform";
+import { buildMessage } from "../shared/musePrompts";
 import { museExtendEligibility, museExtendPathReason, museWaitReason, validateMuseExtend, nextMuseChainStep, MUSE_EXTEND_MAX_STEPS, MUSE_EXTEND_TIMEOUT_MS } from "../shared/museExtend";
 import { createHash, randomBytes } from "node:crypto";
 import { onGenericFailure, onQuotaLimit, isExpiredTimedState, acceptsWork, ACCOUNT_LABEL } from "../shared/accountMachine";
@@ -70,7 +71,7 @@ import type {
   VibesSite,
 } from "../shared/types";
 import { validateAlias, validatePrompt } from "../shared/validate";
-import { AbortedError, AdapterError, type MediaRef, type MuseAdapter, type ObserveResult, type ProxyTestResult, type VibesAdapter, sleep, throwIfAborted } from "./adapter/types";
+import { AbortedError, AdapterError, type MediaRef, type MuseAdapter, type ObserveResult, type ProxyTestResult, type SubmitSpec, type VibesAdapter, sleep, throwIfAborted } from "./adapter/types";
 import { InvalidMediaError, type MediaStore } from "./media";
 import type { ChainRow, JobRow, Repo, VibesPrivate } from "./repo";
 import { CommandError } from "./commandError";
@@ -253,6 +254,7 @@ export class Coordinator {
     this.http = new HttpJobRunner({
       repo: this.repo,
       exec: this.exec,
+      musePrompts: () => this.settings().musePrompts,
       media: () => this.media(),
       now: () => this.now(),
       setJob: (j, st, patch) => this.setJob(j, st, patch),
@@ -1067,13 +1069,15 @@ export class Coordinator {
     else this.emitAccount(accountId);
     const adapter = this.d.workAdapterFor?.(accountId, jobId) ?? this.d.adapterFor(accountId);
     if (job.operation === "extend") return this.runMuseExtend(jobId, accountId, abort, reconcile, adapter);
-    const spec = {
+    const referenceMedia = job.referenceIds.some((id) => this.repo.getRef(id)?.mime === "video/mp4") ? "video" : "image";
+    const spec: SubmitSpec = {
       jobId,
       kind: job.kind,
       mode: job.mode,
       prompt: job.prompt,
       referencePaths: job.referenceIds.map((id) => this.repo.getRef(id)?.path).filter((p): p is string => !!p),
-      referenceMedia: job.referenceIds.some((id) => this.repo.getRef(id)?.mime === "video/mp4") ? "video" as const : "image" as const,
+      referenceMedia,
+      sentPrompt: reconcile ? job.sentPrompt ?? undefined : buildMessage(job.kind, job.mode, job.prompt, referenceMedia, this.settings().musePrompts),
     };
     let afterSend = reconcile;
     const attemptId = this.repo.insertAttempt({ jobId, accountId, proxyId: acc.proxyId, phase: reconcile ? "reconcile" : "generate", startedAt: this.now(), path: "ui" });
@@ -1088,12 +1092,13 @@ export class Coordinator {
         if (identity) this.repo.setMuseIdentity(accountId, this.identityFp(identity));
       }
       if (!reconcile) {
+        if (spec.referencePaths.length !== job.referenceIds.length || (job.mode === "reference" && !spec.referencePaths.length)) throw new AdapterError("UNKNOWN", "Ảnh tham chiếu không còn");
         const r = await adapter.submit(spec, {
           signal: abort.signal,
           onBeforeSend: () => {
             throwIfAborted(abort.signal); // cancelled / held / taken over while preparing → never click Send
             afterSend = true;
-            job = this.setJob(jobId, "submitting", { submitIntentAt: this.now() });
+            job = this.setJob(jobId, "submitting", { submitIntentAt: this.now(), sentPrompt: spec.sentPrompt ?? null });
           },
         });
         throwIfAborted(abort.signal);

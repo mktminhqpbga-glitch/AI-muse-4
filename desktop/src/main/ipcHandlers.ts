@@ -257,6 +257,8 @@ export class IpcDispatcher {
         if (!ref.mime.startsWith("image/")) throw new CommandError("Chọn tệp ảnh PNG, JPG hoặc WebP");
         return { path: ref.path, name: ref.name };
       }
+      case "batch.pickReferenceDir":
+        return this.sh.pickDirectory();
       case "batch.saveDraft":
         return c.saveDraft(i as never);
       case "batch.start":

@@ -368,6 +368,11 @@ describe("Build 2.0 — images/videos over HTTP and path selection (R86–R92)",
     const [asset] = h.repo.queryAssets({ kind: "image", search: "ảnh gốc" }).items;
     expect(asset).toMatchObject({ filename: "ảnh gốc.jpg", kind: "image", jobId: "" });
     expect(asset.path).not.toBe(source);
+    const settings = { kind: "video", mode: "text", repeat: 1 } as const;
+    const draft = "Mèo chạy quanh phòng\nreference: ảnh gốc.jpg";
+    expect(services.parseBatch(draft, settings).rows[0]).toMatchObject({ mode: "reference", prompt: "Mèo chạy quanh phòng", reference: asset.path, error: null });
+    await services.importLibraryImage(source);
+    expect(services.parseBatch(draft, settings).rows[0].error).toBe("Không tìm thấy ảnh tham chiếu");
     fs.rmSync(source);
     expect(fs.readFileSync(asset.path)).toEqual(bytes);
 
@@ -395,7 +400,7 @@ describe("Build 2.0 — images/videos over HTTP and path selection (R86–R92)",
     const selected = path.join(h.dir, "outside-library.jpg");
     fs.copyFileSync(path.join(fixtures, "flowers.jpg"), selected);
     const selectedBytes = fs.readFileSync(selected).toString("base64");
-    const csv = "prompt,kind,mode,reference,repeat\nMove closer,video,text,coffee.jpg,1\nMove away,video,text,missing.jpg,1";
+    const csv = 'prompt,kind,mode,reference,repeat\n"Move closer\nreference: coffee.jpg",video,text,,1\nMove away,video,text,missing.jpg,1';
     const parsed = services.parseBatch(csv, settings, "batch.csv", fixtures);
     expect(parsed.rows[0]).toMatchObject({ mode: "reference", reference: path.join(fixtures, "coffee.jpg"), error: null });
     expect(parsed.rows[1].error).toBe("Không tìm thấy ảnh tham chiếu");
@@ -416,8 +421,24 @@ describe("Build 2.0 — images/videos over HTTP and path selection (R86–R92)",
     await until(() => jobs.every(({ id }) => settled(id)));
     const sent = h.gwCfg(account).sent ?? [];
     expect(sent).toHaveLength(2);
+    expect(sent.find((call) => call.prompt.includes("Move closer"))?.prompt).not.toContain("coffee.jpg");
     expect(sent.find((call) => call.prompt.includes("first frame: Move closer"))?.items[0]).toMatchObject({ type: "image", data_base64: fs.readFileSync(path.join(fixtures, "coffee.jpg")).toString("base64") });
     expect(sent.find((call) => call.prompt.includes("first frame: Move away"))?.items[0]).toMatchObject({ type: "image", data_base64: selectedBytes });
+  });
+
+  it("keeps using the exact custom generation prompt for HTTP history reads after settings change", async () => {
+    h = makeHarness({ gw: () => ({ reply: (prompt) => {
+      h.coord.setSetting("musePrompts", { videoText: "New setting: {prompt}" });
+      return defaultFakeReply(prompt);
+    } }) });
+    const [account] = await seedAccounts(h, ["Mây"]);
+    h.coord.setSetting("musePrompts", { videoText: "Generate a short video in one take: {prompt}", httpVideo: "{prompt}\nDeliver it once." });
+    const [id] = h.coord.createJobs({ ...textJob("Treat $& literally"), kind: "video" });
+    await until(() => settled(id));
+    const expected = "Generate a short video in one take: Treat $& literally\nDeliver it once.";
+    expect(h.gwCfg(account).sent?.[0].prompt).toBe(expected);
+    expect(job(h, id)).toMatchObject({ state: "completed", sentPrompt: expected });
+    expect(publicJob(job(h, id))).not.toHaveProperty("sentPrompt");
   });
 
   it("an image job on an auto account runs over HTTP and lands in the library like a UI result", async () => {

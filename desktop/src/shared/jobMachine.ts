@@ -157,7 +157,7 @@ export const ERROR_HINT: Partial<Record<ErrorClass, string>> = {
  */
 export function publicJob<T extends { site?: string; remoteRef: string | null }>(j: T): T {
   // Build 2.0 R96: the Muse conversation id of an HTTP job (and its reconcile baseline) never leaves the main process.
-  const { remoteSessionId: _sid, baselineUserMsgs: _base, ...rest } = j as T & { remoteSessionId?: unknown; baselineUserMsgs?: unknown };
+  const { remoteSessionId: _sid, baselineUserMsgs: _base, sentPrompt: _sentPrompt, ...rest } = j as T & { remoteSessionId?: unknown; baselineUserMsgs?: unknown; sentPrompt?: unknown };
   const out = rest as T;
   if (out.remoteRef) return { ...out, remoteRef: out.site === "vibes" ? "vibes" : "muse" };
   return out;

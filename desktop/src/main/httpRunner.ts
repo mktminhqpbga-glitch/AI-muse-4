@@ -6,6 +6,7 @@ import { sessionSaysDone, turnLooksDone, TERMINAL_STATUS, type GwEvent, type GwF
 import type { HttpReason } from "../shared/execution";
 import { fittedName, isShrinkableImage, type FittedImage } from "../shared/imageFit";
 import { ERROR_LABEL } from "../shared/jobMachine";
+import { buildHttpVideoMessage, type MusePromptOverrides } from "../shared/musePrompts";
 import type { Asset, ErrorClass, JobState } from "../shared/types";
 import { AdapterError, sleep, throwIfAborted, AbortedError } from "./adapter/types";
 import { ChannelError, type HttpChannel } from "./adapter/muse/httpChannel";
@@ -29,6 +30,7 @@ export const httpSourceFp = (accountId: string) => `${GW_CONV_PREFIX}${accountId
 export interface RunnerOps {
   repo: Repo;
   exec: ExecutionManager;
+  musePrompts(): MusePromptOverrides;
   media(): MediaStore;
   now(): number;
   setJob(job: JobRow | string, state: JobState, patch?: Partial<JobRow>): JobRow;
@@ -117,9 +119,10 @@ export class HttpJobRunner {
         // Attachments are inline or uploaded to the workspace before the intent: nothing reached the chat yet.
         // An extend step sends one text: the fixed template naming the exact source file (no attachments).
         const source = extend ? this.extendSource(job, accountId) : null;
+        const message = source ? this.text(job, accountId) : sentText(job, this.refMedia(job), this.o.musePrompts());
         let items: SendItem[];
         try {
-          items = source ? [{ type: "text", text: this.text(job, accountId) }] : await this.items(job, ch, abort.signal);
+          items = source ? [{ type: "text", text: message }] : await this.items(job, ch, abort.signal, message);
         } catch (e) {
           if (!(e instanceof UploadError)) throw e;
           throwIfAborted(abort.signal);
@@ -160,7 +163,7 @@ export class HttpJobRunner {
           // R93: the conversation id (and baseline) are written before the send, in one store transaction. An extend
           // step also marks its conversation unresolved until a result or a settled failure (no second chain meanwhile).
           if (source) this.o.repo.markMuseUnresolved(accountId, source.conversation, job.id);
-          job = this.o.setJob(job.id, "submitting", { remoteSessionId: sessionId, baselineUserMsgs: baseline, submitIntentAt: this.o.now() });
+          job = this.o.setJob(job.id, "submitting", { remoteSessionId: sessionId, baselineUserMsgs: baseline, submitIntentAt: this.o.now(), sentPrompt: !extend && job.kind !== "chat" ? message : null });
           afterSend = true;
         } catch (e) {
           turn.cancel(); // nothing was sent: the next sender does not wait a gap for it
@@ -235,7 +238,8 @@ export class HttpJobRunner {
    * inline, documents/videos inline up to INLINE_DOC_MAX_BYTES, bigger ones uploaded to the account workspace and sent
    * as `file_ref` (upload.ts).
    */
-  private async items(job: JobRow, ch: HttpChannel, signal: AbortSignal): Promise<SendItem[]> {
+  private async items(job: JobRow, ch: HttpChannel, signal: AbortSignal, message: string): Promise<SendItem[]> {
+    if (job.mode === "reference" && !job.referenceIds.length) throw new TurnFailed("UNKNOWN", "Ảnh tham chiếu không còn");
     const items: SendItem[] = [];
     for (const id of job.referenceIds) {
       const ref = this.o.repo.getRef(id);
@@ -264,7 +268,7 @@ export class HttpJobRunner {
       this.o.log("info", "job", "job.upload", { jobId: job.id, bytes: bytes.length, ms: this.o.now() - t0 });
       items.push({ type: "file_ref", mime_type: ref.mime, path, filename });
     }
-    items.push({ type: "text", text: sentText(job, this.refMedia(job)) });
+    items.push({ type: "text", text: message });
     return items;
   }
 
@@ -308,6 +312,7 @@ export class HttpJobRunner {
   }
 
   private matchJobTurn(history: GwHistory, job: JobRow, accountId: string) {
+    if (job.sentPrompt !== null) return matchTurn(history, job.sentPrompt, job.baselineUserMsgs);
     const current = this.text(job, accountId);
     // Jobs sent before the single-message instruction still need to match their exact original prompt.
     const previous = job.kind === "video" && job.operation !== "extend" ? buildMessage(job.kind, job.mode, job.prompt, this.refMedia(job)) : undefined;
@@ -748,11 +753,11 @@ export function attachmentName(ref: { filename?: string | null; sha256: string; 
 }
 
 /** The exact text sent for a job (reconcile matches on it); a video reference picks the edit-video template like the UI path. */
-export function sentText(job: Pick<JobRow, "kind" | "mode" | "prompt">, referenceMedia?: "image" | "video"): string {
+export function sentText(job: Pick<JobRow, "kind" | "mode" | "prompt">, referenceMedia?: "image" | "video", overrides?: MusePromptOverrides): string {
   if (job.kind === "chat") return job.prompt;
-  const message = buildMessage(job.kind, job.mode, job.prompt, referenceMedia);
+  const message = buildMessage(job.kind, job.mode, job.prompt, referenceMedia, overrides);
   if (job.kind !== "video") return message;
-  return `${message}\n\nProcess the request before replying. Send exactly one final message with the finished video attached. Do not send a separate acknowledgement or progress message. If the video cannot be made, explain why in one message.`;
+  return buildHttpVideoMessage(message, overrides);
 }
 
 /**

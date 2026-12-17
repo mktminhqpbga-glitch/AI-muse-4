@@ -48,6 +48,7 @@ export function defaultSettings(libraryDir: string): Settings {
   return {
     onboardingStep: 0,
     riskAccepted: false,
+    musePrompts: {},
     libraryDir,
     perAccountConcurrency: DEFAULT_PER_ACCOUNT_CONCURRENCY,
     globalConcurrency: DEFAULT_GLOBAL_CONCURRENCY,
@@ -113,6 +114,7 @@ const JOB_COLS: Record<string, string> = {
   errorMessage: "error_message",
   remoteRef: "remote_ref",
   submitIntentAt: "submit_intent_at",
+  sentPrompt: "sent_prompt",
   acceptedAt: "accepted_at",
   startedAt: "started_at",
   completedAt: "completed_at",
@@ -151,6 +153,8 @@ export interface JobExtra {
   remoteSessionId: string | null;
   /** R93 — user messages already in that conversation before this send (reconcile baseline). */
   baselineUserMsgs: number | null;
+  /** Exact generation message, saved with the send intent for reconciliation. */
+  sentPrompt: string | null;
 }
 
 /** Main-process-only Vibes fields of an account (R42, R52): never part of a DTO. */
@@ -534,6 +538,7 @@ export class Repo {
     errorMessage: (r.error_message as string) ?? null,
     remoteRef: (r.remote_ref as string) ?? null,
     submitIntentAt: N(r.submit_intent_at),
+    sentPrompt: (r.sent_prompt as string) ?? null,
     acceptedAt: N(r.accepted_at),
     clientRequestId: (r.client_request_id as string) ?? null,
     apiKeyId: (r.api_key_id as string) ?? null,

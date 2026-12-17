@@ -1,7 +1,8 @@
-import { AlertTriangle, Bell, Cable, Copy, FileArchive, FolderOpen, Gauge, Info, ListOrdered, MoreHorizontal, Network, Plug, RefreshCw, Shield, SlidersHorizontal, Trash2, Upload, Unlink } from "lucide-react";
+import { AlertTriangle, Bell, Cable, Copy, FileArchive, FolderOpen, Gauge, Info, ListOrdered, MessageSquare, MoreHorizontal, Network, Plug, RefreshCw, Shield, SlidersHorizontal, Trash2, Upload, Unlink } from "lucide-react";
 import { useEffect, useState } from "react";
 import { BRAND } from "@shared/brand";
 import { formatBytes, formatDateTime, formatLatency, formatNumber } from "@shared/format";
+import { DEFAULT_MUSE_PROMPTS, MUSE_PROMPT_TEMPLATE_MAX, MUSE_PROMPT_TOKEN, validMusePromptTemplate, type MusePromptKey, type MusePromptOverrides } from "@shared/musePrompts";
 import { namesSummary, proxyUsers, usedProxyCount } from "@shared/proxyShare";
 import { proxyEntryWhere, type ProxyImportResult } from "@shared/proxyParse";
 import type { Proxy, Settings as SettingsT } from "@shared/types";
@@ -27,6 +28,7 @@ import { CREDITS, pick } from "@content/index";
 
 const TABS = [
   { key: "general", label: "Chung", icon: SlidersHorizontal },
+  { key: "prompts", label: "Prompt ẩn", icon: MessageSquare },
   { key: "proxy", label: "Proxy", icon: Network },
   { key: "run", label: "Chạy việc", icon: Cable },
   { key: "queue", label: "Hàng chờ", icon: ListOrdered },
@@ -63,7 +65,7 @@ export function Settings() {
           </ul>
         </nav>
         <div className="scroll-area min-w-0 flex-1">
-          {tab === "proxy" ? <ProxySettings /> : tab === "run" ? <RunSettings /> : tab === "queue" ? <QueueSettings /> : tab === "notifications" ? <NotifySettings /> : tab === "api" ? <ApiSettings /> : tab === "security" ? <SecuritySettings /> : tab === "diagnostics" ? <Diagnostics /> : tab === "about" ? <About /> : <General />}
+          {tab === "prompts" ? <PromptSettings /> : tab === "proxy" ? <ProxySettings /> : tab === "run" ? <RunSettings /> : tab === "queue" ? <QueueSettings /> : tab === "notifications" ? <NotifySettings /> : tab === "api" ? <ApiSettings /> : tab === "security" ? <SecuritySettings /> : tab === "diagnostics" ? <Diagnostics /> : tab === "about" ? <About /> : <General />}
         </div>
       </div>
     </div>
@@ -89,6 +91,56 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
       </div>
       <div className="shrink-0">{children}</div>
     </div>
+  );
+}
+
+const PROMPT_KEYS = Object.keys(DEFAULT_MUSE_PROMPTS) as MusePromptKey[];
+const PROMPT_LABELS: Record<MusePromptKey, string> = {
+  imageText: "Ảnh từ chữ",
+  imageReference: "Sửa ảnh",
+  videoText: "Video từ chữ",
+  videoReference: "Video từ ảnh",
+  videoEdit: "Sửa video",
+  httpVideo: "Cách Muse trả video qua HTTP",
+};
+
+function PromptSettings() {
+  const saved = useUi((s) => s.snap?.settings.musePrompts);
+  const [draft, setDraft] = useState<MusePromptOverrides>(() => saved ?? {});
+  const [key, setKey] = useState<MusePromptKey>("videoReference");
+  const [saving, setSaving] = useState(false);
+  const template = draft[key] ?? DEFAULT_MUSE_PROMPTS[key];
+  const invalid = PROMPT_KEYS.filter((k) => !validMusePromptTemplate(draft[k] ?? DEFAULT_MUSE_PROMPTS[k]));
+  const changed = PROMPT_KEYS.some((k) => (draft[k] ?? DEFAULT_MUSE_PROMPTS[k]) !== (saved?.[k] ?? DEFAULT_MUSE_PROMPTS[k]));
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const values = Object.fromEntries(PROMPT_KEYS.filter((k) => draft[k] !== undefined && draft[k] !== DEFAULT_MUSE_PROMPTS[k]).map((k) => [k, draft[k]]));
+      await call("settings.set", { key: "musePrompts", value: values });
+      pushToast({ tone: "ok", title: t("Đã lưu mẫu prompt") });
+    } catch {
+      /* toast */
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Card title={t("Prompt ẩn")} sub={t("Áp dụng khi app gửi yêu cầu tạo ảnh hoặc video mới sang Muse.")}>
+      <label htmlFor="muse-prompt-type" className="text-sm font-medium">{t("Mẫu prompt")}</label>
+      <select id="muse-prompt-type" value={key} onChange={(e) => setKey(e.target.value as MusePromptKey)} className="h-10 w-fit max-w-full rounded-md border border-line bg-surface px-3 text-sm">
+        {PROMPT_KEYS.map((k) => <option key={k} value={k}>{t(PROMPT_LABELS[k])}</option>)}
+      </select>
+      <label htmlFor="muse-prompt-template" className="text-sm font-medium">{t("Nội dung gửi sang Muse")}</label>
+      <textarea id="muse-prompt-template" value={template} onChange={(e) => setDraft((current) => ({ ...current, [key]: e.target.value }))} maxLength={MUSE_PROMPT_TEMPLATE_MAX} rows={7} aria-describedby="muse-prompt-token" className="w-full rounded-md border border-line-strong bg-surface p-3 font-mono text-sm text-ink" />
+      <p id="muse-prompt-token" className="text-sm text-ink-2">{t("Đặt {token} đúng một lần ở vị trí app sẽ chèn yêu cầu của anh.", { token: MUSE_PROMPT_TOKEN })}</p>
+      {invalid.length > 0 && <p role="alert" className="text-sm text-danger-ink">{t("Kiểm tra mẫu {name}", { name: invalid.map((k) => t(PROMPT_LABELS[k])).join(", ") })}</p>}
+      <div className="flex flex-wrap gap-2">
+        <Button variant="primary" size="sm" loading={saving} disabled={!changed || invalid.length > 0} onClick={() => void save()}>{t("Lưu mẫu prompt")}</Button>
+        <Button size="sm" disabled={saving || template === DEFAULT_MUSE_PROMPTS[key]} onClick={() => setDraft((current) => ({ ...current, [key]: DEFAULT_MUSE_PROMPTS[key] }))}>{t("Dùng mẫu mặc định")}</Button>
+      </div>
+    </Card>
   );
 }
 

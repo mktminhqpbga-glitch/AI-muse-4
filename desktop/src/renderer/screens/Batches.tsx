@@ -1,7 +1,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { AlertTriangle, CheckCircle2, Download, FileText, FolderOpen, Image as ImageIcon, Layers, Pause, Play, Plus, RotateCcw, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { addBatchReference, canAddBatchReference, CSV_SAMPLE, summarize, type ParseResult } from "@shared/batchParse";
+import { addBatchReference, canAddBatchReference, canPickBatchReference, CSV_SAMPLE, summarize, type ParseResult } from "@shared/batchParse";
 import { VERIFIED_CAPABILITIES } from "@shared/capabilities";
 import { BATCH_MAX_JOBS, REPEAT_MAX } from "@shared/constants";
 import { formatDateTime, formatElapsed, formatNumber } from "@shared/format";
@@ -125,7 +125,7 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
   const [fileName, setFileName] = useState<string | undefined>();
   const [baseDir, setBaseDir] = useState<string | undefined>();
   const [parsing, setParsing] = useState(false);
-  const [busy, setBusy] = useState<null | "save" | "start" | "reference">(null);
+  const [busy, setBusy] = useState<null | "save" | "start" | "reference" | "folder">(null);
   const [showSample, setShowSample] = useState(false);
   const [draftId, setDraftId] = useState<string | null>(draft?.id ?? null);
   const [dragging, setDragging] = useState(false);
@@ -162,6 +162,21 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
     try {
       const ref = await call<{ path: string; name: string } | null>("batch.pickReference");
       if (ref) setRows((current) => addBatchReference(current, ref.path, { fileExists: (p) => p === ref.path, capabilities: caps ?? VERIFIED_CAPABILITIES }, { name: ref.name, line }));
+    } catch {
+      /* toast */
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const pickReferenceDir = async () => {
+    setBusy("folder");
+    try {
+      const dir = await call<string | null>("batch.pickReferenceDir");
+      if (dir) {
+        setBaseDir(dir);
+        await parse(text, fileName, dir);
+      }
     } catch {
       /* toast */
     } finally {
@@ -257,7 +272,7 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
               onChange={(m) => setSettings((s) => ({ ...s, mode: m }))}
               options={[
                 { value: "text", label: t("Từ chữ") },
-                { value: "reference", label: t("Từ ảnh (cột reference)"), disabled: !!unsupported(settings.kind, "reference") },
+                { value: "reference", label: t("Từ ảnh"), disabled: !!unsupported(settings.kind, "reference") },
               ]}
             />
             <div className="flex items-center gap-3">
@@ -307,6 +322,9 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
               <Button size="sm" icon={<Upload className="size-4" />} onClick={() => void pick()} disabled={!!busy || parsing}>
                 {t("Chọn tệp…")}
               </Button>
+              <Button size="sm" icon={<FolderOpen className="size-4" />} onClick={() => void pickReferenceDir()} loading={busy === "folder"} disabled={!text.trim() || !!busy || parsing}>
+                {t("Chọn thư mục ảnh")}
+              </Button>
               <Button size="sm" icon={<ImageIcon className="size-4" />} onClick={() => void pickReference()} loading={busy === "reference"} disabled={!!busy || parsing || needsCheck || !rows.some(canAddBatchReference)}>
                 {t("Thêm ảnh cho các dòng chưa có ảnh")}
               </Button>
@@ -338,6 +356,7 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
       )}
       <Dialog open={showSample} onClose={() => setShowSample(false)} title={t("Mẫu CSV")} width={640} footer={<Button onClick={() => setShowSample(false)}>{t("Đóng")}</Button>}>
         <p className="mb-3">{t("Dòng đầu là tiêu đề. Chỉ cột “prompt” bắt buộc; kind = image/video, mode = text/reference, reference = đường dẫn ảnh trên máy, repeat = 1–4.")}</p>
+        <p className="mb-3">{t("Có thể thêm một dòng {example} vào prompt. Chọn thư mục ảnh nếu chỉ ghi tên tệp.", { example: "reference: photo.jpg" })}</p>
         <pre className="scroll-area rounded-[12px] bg-ink/5 p-3 font-mono text-xs text-ink" data-selectable>
           {t(CSV_SAMPLE)}
         </pre>
@@ -382,7 +401,7 @@ function RowsTable({ rows, onRemove, onPickReference, locked }: { rows: BatchRow
                 <span className="text-sm text-ink-2">{r.mode === "text" ? t("Từ chữ") : t("Từ ảnh")}</span>
                 <span className="text-sm text-ink-2">{t("×{repeat}", { repeat: r.repeat })}</span>
                 <div className="flex justify-end">
-                  <IconButton label={t("Chọn ảnh cho dòng {line}", { line: r.line })} size="sm" disabled={locked || (!!r.error && !canAddBatchReference(r))} onClick={() => void onPickReference(r.line)}>
+                  <IconButton label={t("Chọn ảnh cho dòng {line}", { line: r.line })} size="sm" disabled={locked || !canPickBatchReference(r)} onClick={() => void onPickReference(r.line)}>
                     <ImageIcon className="size-3.5" />
                   </IconButton>
                   <IconButton label={t("Bỏ dòng {line}", { line: r.line })} size="sm" disabled={locked} onClick={() => onRemove(r.line)}>

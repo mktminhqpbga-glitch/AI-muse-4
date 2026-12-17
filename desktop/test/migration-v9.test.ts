@@ -16,3 +16,27 @@ it("H53-04/05 upgrades v8 with backup, opt-in off, keeps prior tasks, labels and
  expect(repo.getJob("j")!.choices).toEqual([{options:["Gentle spin"]}]); expect(store.getTask(task.seq)).toMatchObject({autonomous:true,autoReplyCount:6}); expect(store.lastTurn(task.seq)!.origin).toBe("autonomous");
  again.db.close(); fs.rmSync(dir,{recursive:true,force:true});
 });
+
+it("keeps the exact sent prompt across reopening a store upgraded from v9", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "muse-v10-"));
+  const file = path.join(dir, "store.sqlite");
+  const backups = path.join(dir, "backups");
+  try {
+    const old = openDatabase(sqlite, file, backups, { targetVersion: 9 });
+    old.db.prepare("INSERT INTO jobs(id,kind,mode,prompt,state,created_at,updated_at,rev) VALUES('j','video','text','test','submitted',1,1,1)").run();
+    old.db.close();
+
+    const upgraded = openDatabase(sqlite, file, backups);
+    expect(upgraded.migratedFrom).toBe(9);
+    const repo = new Repo(upgraded.db);
+    expect(repo.getJob("j")?.sentPrompt).toBeNull();
+    repo.updateJob("j", { sentPrompt: "custom: test" }, 2);
+    upgraded.db.close();
+
+    const reopened = openDatabase(sqlite, file, backups);
+    expect(new Repo(reopened.db).getJob("j")).toMatchObject({ prompt: "test", sentPrompt: "custom: test" });
+    reopened.db.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

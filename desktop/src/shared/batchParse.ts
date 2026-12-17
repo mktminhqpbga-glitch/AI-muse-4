@@ -62,6 +62,19 @@ export function looksLikeCsv(text: string, fileName?: string): boolean {
 
 const missingReference = "Chế độ “Từ ảnh” cần đường dẫn ảnh tham chiếu";
 const referenceNotFound = "Không tìm thấy ảnh tham chiếu";
+const multipleReferences = "Mỗi dòng chỉ nhận một ảnh tham chiếu";
+
+function unquotePath(path: string): string {
+  return path.trim().replace(/^(?:"([\s\S]*)"|'([\s\S]*)'|\x60([\s\S]*)\x60|<([\s\S]*)>)$/, (_match, double, single, code, angle) => double ?? single ?? code ?? angle);
+}
+
+/** In a prompt, use a separate reference line so a mention in the prose never opens a local file. */
+function referenceLine(line: string): string | null {
+  const marked = /^(?:reference|ảnh tham chiếu)\s*:\s*(.+)$/i.exec(line.trim());
+  if (marked) return unquotePath(marked[1]) || null;
+  const path = unquotePath(line);
+  return /^(?:file:\/\/|~?[\/]|[a-z]:[\\/]|\\\\)/i.test(path) && !path.startsWith("//") && /\.(?:png|jpe?g|webp)$/i.test(path) ? path : null;
+}
 
 function validateRow(row: BatchRow, opts: Pick<ParseOptions, "fileExists" | "capabilities">): BatchRow {
   const p = validatePrompt(row.prompt);
@@ -79,9 +92,16 @@ export function canAddBatchReference(row: BatchRow): boolean {
   return (!row.reference && (!row.error || row.error === missingReference)) || row.error === referenceNotFound;
 }
 
+export function canPickBatchReference(row: BatchRow): boolean {
+  return !row.error || canAddBatchReference(row) || row.error === multipleReferences;
+}
+
 export function addBatchReference(rows: BatchRow[], reference: string, opts: Pick<ParseOptions, "fileExists" | "capabilities">, choice?: { name: string; line?: number }): BatchRow[] {
+  const fillReferenceRows = rows.some((row) => row.mode === "reference" && canAddBatchReference(row));
   return rows.map((row) => {
-    const applies = choice?.line === undefined ? canAddBatchReference(row) : row.line === choice.line && (!row.error || canAddBatchReference(row));
+    const applies = choice?.line === undefined
+      ? canAddBatchReference(row) && (!fillReferenceRows || row.mode === "reference")
+      : row.line === choice.line && canPickBatchReference(row);
     return applies ? validateRow({ ...row, mode: "reference", reference, referenceName: choice?.name }, opts) : row;
   });
 }
@@ -101,11 +121,20 @@ export function parseBatchText(text: string, opts: ParseOptions, fileName?: stri
       const modeRaw = get("mode").toLowerCase();
       const repeatRaw = get("repeat");
       const kind: JobKind = kindRaw === "video" ? "video" : kindRaw === "image" || !kindRaw ? (kindRaw ? "image" : opts.defaults.kind) : opts.defaults.kind;
-      const ref = get("reference") || null;
+      const paths = new Set<string>();
+      const column = unquotePath(get("reference"));
+      if (column) paths.add(column);
+      const prompt = get("prompt").split(/\r?\n/).filter((line) => {
+        const ref = referenceLine(line);
+        if (!ref) return true;
+        paths.add(ref);
+        return false;
+      }).join("\n");
+      const ref = paths.values().next().value ?? null;
       const mode: JobMode = ref || modeRaw === "reference" ? "reference" : modeRaw === "text" ? "text" : opts.defaults.mode;
       let row: BatchRow = {
         line: i + 2,
-        prompt: get("prompt"),
+        prompt,
         kind,
         mode,
         reference: ref,
@@ -114,6 +143,7 @@ export function parseBatchText(text: string, opts: ParseOptions, fileName?: stri
       };
       if (kindRaw && kindRaw !== "image" && kindRaw !== "video") row = { ...row, error: "Cột kind chỉ nhận image hoặc video" };
       else if (modeRaw && modeRaw !== "text" && modeRaw !== "reference") row = { ...row, error: "Cột mode chỉ nhận text hoặc reference" };
+      else if (paths.size > 1) row.error = multipleReferences;
       else row = validateRow(row, opts);
       if (!Number.isSafeInteger(row.repeat)) row.repeat = opts.defaults.repeat; // Keep the row's error while letting the draft save.
       rows.push(row);
@@ -125,7 +155,16 @@ export function parseBatchText(text: string, opts: ParseOptions, fileName?: stri
       .forEach((raw, i) => {
         const line = raw.trim();
         if (!line || line.startsWith("#")) return;
-        rows.push(validateRow({ line: i + 1, prompt: line, kind: opts.defaults.kind, mode: opts.defaults.mode, reference: null, repeat: opts.defaults.repeat, error: null }, opts));
+        const reference = referenceLine(line);
+        if (reference) {
+          const previous = rows.at(-1);
+          if (previous?.prompt) {
+            if (previous.error === multipleReferences || (previous.reference && previous.reference !== reference)) previous.error = multipleReferences;
+            else rows[rows.length - 1] = validateRow({ ...previous, mode: "reference", reference }, opts);
+            return;
+          }
+        }
+        rows.push(validateRow({ line: i + 1, prompt: reference ? "" : line, kind: opts.defaults.kind, mode: opts.defaults.mode, reference, repeat: opts.defaults.repeat, error: null }, opts));
       });
   }
   return summarize(rows);

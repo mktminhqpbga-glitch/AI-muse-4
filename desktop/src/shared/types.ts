@@ -1,6 +1,7 @@
 import type { SecretStore } from "./platform";
 import type { UpdateStatus } from "./updates";
 import type { EmployeeView } from "./employee/types";
+import type { MusePromptOverrides } from "./musePrompts";
 import type { Locale } from "./i18n";
 // Domain types shared by main, renderer and tests. Source of rules: docs/build-1.0/spec.md (rev 3), docs/build-2.0/spec.md (rev 1).
 import type { AccountExecution, BridgeStatus, ExecMode, ExecPath } from "./execution";
@@ -406,6 +407,7 @@ export type ApiDomainProxy = "managed" | "external";
 export type ApiScope = "generate" | "read" | "staff";
 
 export interface Settings {
+  musePrompts: MusePromptOverrides;
   onboardingStep: number; // 0..4, 4 = done
   riskAccepted: boolean;
   libraryDir: string;

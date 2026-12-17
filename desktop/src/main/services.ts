@@ -137,11 +137,32 @@ export class Services {
       if (p.startsWith("~/")) return path.join(os.homedir(), p.slice(2));
       return path.isAbsolute(p) || !baseDir ? p : path.resolve(baseDir, p);
     };
-    const fileExists = (p: string) => {
-      try { return fs.statSync(resolve(p), { throwIfNoEntry: false })?.isFile() ?? false; } catch { return false; }
+    const isFile = (p: string) => {
+      try { return fs.statSync(p, { throwIfNoEntry: false })?.isFile() ?? false; } catch { return false; }
     };
-    const res = parseBatchText(text, { defaults, fileExists, capabilities: enabledCapabilities(this.d.repo.listAccounts()) }, fileName);
-    for (const row of res.rows) if (row.reference) row.reference = resolve(row.reference);
+    let libraryNames: Map<string, string | null> | undefined;
+    const resolveReference = (p: string) => {
+      const exact = resolve(p);
+      if (isFile(exact)) return exact;
+      const unescaped = process.platform === "win32" ? p : p.replace(/\\ /g, " ");
+      const alternate = resolve(unescaped);
+      if (alternate !== exact && isFile(alternate)) return alternate;
+      if (/[\\/:]/.test(unescaped)) return exact;
+      if (!libraryNames) {
+        libraryNames = new Map();
+        for (const asset of this.d.repo.allAssets()) {
+          if (asset.kind !== "image" || asset.trashedAt || asset.missing) continue;
+          for (const name of [path.basename(asset.path), asset.filename].filter((n): n is string => !!n)) {
+            const key = name.normalize("NFC");
+            const previous = libraryNames.get(key);
+            libraryNames.set(key, previous === undefined || previous === asset.path ? asset.path : null);
+          }
+        }
+      }
+      return libraryNames.get(unescaped.normalize("NFC")) ?? exact;
+    };
+    const res = parseBatchText(text, { defaults, fileExists: (p) => isFile(resolveReference(p)), capabilities: enabledCapabilities(this.d.repo.listAccounts()) }, fileName);
+    for (const row of res.rows) if (row.reference) row.reference = resolveReference(row.reference);
     return res;
   }
 
@@ -304,7 +325,7 @@ export class Services {
       engine: snap.engine,
       counts: snap.counts,
       capabilities: snap.capabilities,
-      settings: { ...snap.settings, libraryDir: "[thư mục thư viện]" },
+      settings: { ...snap.settings, libraryDir: "[thư mục thư viện]", musePrompts: {} },
       accounts: snap.accounts.map((a) => ({ alias: a.alias, state: a.state, stateNote: a.stateNote, proxy: a.proxyId ? this.d.repo.getProxy(a.proxyId)?.label : null, todayCount: a.todayCount, quota: a.quota })),
       proxies: snap.proxies.map((p) => ({ label: p.label, scheme: p.scheme, health: p.health, country: p.country, latencyMs: p.latencyMs, lastError: p.lastError, exitIpMasked: p.exitIpMasked })),
       batches: snap.batches.map((b) => ({ name: b.name, state: b.state, counts: b.counts })),

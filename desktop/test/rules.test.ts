@@ -111,14 +111,22 @@ describe("batch import — R11", () => {
     expect(r.totalJobs).toBe(1200);
     expect(r.batchError).toBe("Tối đa 1.000 lượt/lô (đang là 1.200)");
   });
-  it("adds the chosen image to text rows and rows missing a reference, leaving other rows as entered", () => {
+  it("fills incomplete reference rows first, keeping the text-only row text-only", () => {
     const csv = 'prompt,kind,mode,reference,repeat\nA,video,text,,1\nB,video,reference,,2\nC,image,reference,C:\\ok.jpg,1\nD,video,invalid,,1';
     const { rows } = parseBatchText(csv, opts, "lo.csv");
     const reference = "/Users/minh/Pictures/dog.png";
     const updated = addBatchReference(rows, reference, { ...opts, fileExists: (p) => p === reference });
-    expect(updated[0]).toMatchObject({ kind: "video", mode: "reference", reference, repeat: 1, error: null });
+    expect(updated[0]).toBe(rows[0]);
     expect(updated[1]).toMatchObject({ kind: "video", mode: "reference", reference, repeat: 2, error: null });
     expect(updated.slice(2)).toEqual(rows.slice(2));
+    expect(addBatchReference([rows[0]], reference, { ...opts, fileExists: (p) => p === reference })[0]).toMatchObject({ mode: "reference", reference });
+  });
+  it("takes explicit paths out of the actual prompt for CSV and plain text", () => {
+    const csv = 'prompt,kind,mode,reference,repeat\n"Animate.\nreference: C:\\ok.jpg",video,reference,,1';
+    const fromCsv = parseBatchText(csv, opts).rows[0];
+    expect(fromCsv).toMatchObject({ prompt: "Animate.", mode: "reference", reference: "C:\\ok.jpg", error: null });
+    const fromText = parseBatchText('Animate.\n"C:\\ok.jpg"\nMention C:\\ok.jpg in the caption', opts).rows;
+    expect(fromText.map(({ prompt, reference }) => [prompt, reference])).toEqual([["Animate.", "C:\\ok.jpg"], ["Mention C:\\ok.jpg in the caption", null]]);
   });
   it("uses a supplied image path despite a text default and lets a picker repair one missing path", () => {
     const csv = 'prompt,kind,mode,reference,repeat\nA,video,text,C:\\ok.jpg,1\nB,video,reference,missing.jpg,1\nC,video,text,,1.5';
