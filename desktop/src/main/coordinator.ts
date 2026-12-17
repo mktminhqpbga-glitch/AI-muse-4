@@ -2184,14 +2184,15 @@ export class Coordinator {
     const caps = enabledCapabilities(this.repo.listAccounts());
     this.repo.tx(() => {
       for (const r of valid) {
-        if (!caps[`${r.kind}.${r.mode}` as CapabilityKey]) throw new CommandError(`Dòng ${r.line}: chế độ chưa hỗ trợ`);
+        const mode = r.reference ? "reference" : r.mode;
+        if (!caps[`${r.kind}.${mode}` as CapabilityKey]) throw new CommandError(`Dòng ${r.line}: chế độ chưa hỗ trợ`);
         const refId = r.reference ? refMap.get(r.reference) : undefined;
-        if (r.mode === "reference" && !refId) throw new CommandError(`Dòng ${r.line}: không đọc được ảnh tham chiếu`);
+        if (mode === "reference" && !refId) throw new CommandError(`Dòng ${r.line}: không đọc được ảnh tham chiếu`);
         for (let k = 0; k < r.repeat; k++) {
           this.repo.insertJob({
             batchId,
             kind: r.kind,
-            mode: r.mode,
+            mode,
             prompt: r.prompt,
             referenceIds: refId ? [refId] : [],
             accountPref: b.settings.accountPref || "auto",

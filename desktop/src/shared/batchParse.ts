@@ -61,6 +61,7 @@ export function looksLikeCsv(text: string, fileName?: string): boolean {
 }
 
 const missingReference = "Chế độ “Từ ảnh” cần đường dẫn ảnh tham chiếu";
+const referenceNotFound = "Không tìm thấy ảnh tham chiếu";
 
 function validateRow(row: BatchRow, opts: Pick<ParseOptions, "fileExists" | "capabilities">): BatchRow {
   const p = validatePrompt(row.prompt);
@@ -69,17 +70,20 @@ function validateRow(row: BatchRow, opts: Pick<ParseOptions, "fileExists" | "cap
   else if (!p.ok) error = p.reason;
   else if (row.repeat < REPEAT_MIN || row.repeat > REPEAT_MAX || !Number.isInteger(row.repeat)) error = `Số lần lặp phải từ ${REPEAT_MIN} đến ${REPEAT_MAX}`;
   else if (row.mode === "reference" && !row.reference) error = missingReference;
-  else if (row.reference && !opts.fileExists(row.reference)) error = "Không tìm thấy ảnh tham chiếu";
+  else if (row.reference && !opts.fileExists(row.reference)) error = referenceNotFound;
   else if (!opts.capabilities[capKey(row.kind, row.mode)]) error = "Chế độ chưa hỗ trợ trên phiên bản Muse hiện tại";
   return { ...row, prompt: p.ok ? p.value : row.prompt.trim(), error };
 }
 
 export function canAddBatchReference(row: BatchRow): boolean {
-  return !row.reference && (!row.error || row.error === missingReference);
+  return (!row.reference && (!row.error || row.error === missingReference)) || row.error === referenceNotFound;
 }
 
-export function addBatchReference(rows: BatchRow[], reference: string, opts: Pick<ParseOptions, "fileExists" | "capabilities">): BatchRow[] {
-  return rows.map((row) => canAddBatchReference(row) ? validateRow({ ...row, mode: "reference", reference }, opts) : row);
+export function addBatchReference(rows: BatchRow[], reference: string, opts: Pick<ParseOptions, "fileExists" | "capabilities">, choice?: { name: string; line?: number }): BatchRow[] {
+  return rows.map((row) => {
+    const applies = choice?.line === undefined ? canAddBatchReference(row) : row.line === choice.line && (!row.error || canAddBatchReference(row));
+    return applies ? validateRow({ ...row, mode: "reference", reference, referenceName: choice?.name }, opts) : row;
+  });
 }
 
 export function parseBatchText(text: string, opts: ParseOptions, fileName?: string): ParseResult {
@@ -98,7 +102,7 @@ export function parseBatchText(text: string, opts: ParseOptions, fileName?: stri
       const repeatRaw = get("repeat");
       const kind: JobKind = kindRaw === "video" ? "video" : kindRaw === "image" || !kindRaw ? (kindRaw ? "image" : opts.defaults.kind) : opts.defaults.kind;
       const ref = get("reference") || null;
-      const mode: JobMode = modeRaw === "reference" ? "reference" : modeRaw === "text" ? "text" : ref ? "reference" : opts.defaults.mode;
+      const mode: JobMode = ref || modeRaw === "reference" ? "reference" : modeRaw === "text" ? "text" : opts.defaults.mode;
       let row: BatchRow = {
         line: i + 2,
         prompt: get("prompt"),
@@ -111,6 +115,7 @@ export function parseBatchText(text: string, opts: ParseOptions, fileName?: stri
       if (kindRaw && kindRaw !== "image" && kindRaw !== "video") row = { ...row, error: "Cột kind chỉ nhận image hoặc video" };
       else if (modeRaw && modeRaw !== "text" && modeRaw !== "reference") row = { ...row, error: "Cột mode chỉ nhận text hoặc reference" };
       else row = validateRow(row, opts);
+      if (!Number.isSafeInteger(row.repeat)) row.repeat = opts.defaults.repeat; // Keep the row's error while letting the draft save.
       rows.push(row);
     });
   } else {

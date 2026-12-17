@@ -6,6 +6,7 @@ import { addBatchReference } from "../src/shared/batchParse";
 import { defaultFakeReply, FakeHttpChannel } from "../src/main/adapter/fakeGateway";
 import { job, makeHarness, seedAccounts, settle, textJob, type Harness } from "./helpers";
 import { Services } from "../src/main/services";
+import { IpcDispatcher, type ShellOps } from "../src/main/ipcHandlers";
 
 let h: Harness;
 afterEach(() => h?.close());
@@ -339,7 +340,45 @@ describe("Build 2.0 — chat over the direct channel (R81–R85, R93–R95)", ()
 });
 
 describe("Build 2.0 — images/videos over HTTP and path selection (R86–R92)", () => {
-  it("sends the chosen batch image with each video prompt originally imported in text mode", async () => {
+  it("imports a local library image and sends its bytes as an HTTP video reference", async () => {
+    h = makeHarness({ gw: () => ({}) });
+    const [account] = await seedAccounts(h, ["Mây"]);
+    const source = path.join(h.dir, "ảnh gốc.jpg");
+    fs.copyFileSync(path.resolve(import.meta.dirname, "fixtures/media/coffee.jpg"), source);
+    const bytes = fs.readFileSync(source);
+    const services = new Services({
+      repo: h.repo,
+      coord: h.coord,
+      media: h.media,
+      os: { trashItem: async () => undefined, showItemInFolder: () => undefined, openPath: async () => "", copyFileToClipboard: () => undefined },
+      emit: () => undefined,
+      logFiles: () => [],
+      appInfo: () => ({}),
+    });
+    let picked: string | null = null;
+    const shell = { openFileDialog: async (kind: string) => { expect(kind).toBe("image"); return picked; } } as ShellOps;
+    const ipc = new IpcDispatcher(h.coord, services, shell, { testMode: false, log: () => undefined });
+    expect(await ipc.dispatch("library.importImage", {})).toEqual({ ok: true, data: null });
+    picked = path.join(h.dir, "invalid.jpg");
+    fs.writeFileSync(picked, "not an image");
+    expect(await ipc.dispatch("library.importImage", {})).toMatchObject({ ok: false });
+    expect(h.repo.queryAssets({}).total).toBe(0);
+    picked = source;
+    expect(await ipc.dispatch("library.importImage", {})).toMatchObject({ ok: true });
+    const [asset] = h.repo.queryAssets({ kind: "image", search: "ảnh gốc" }).items;
+    expect(asset).toMatchObject({ filename: "ảnh gốc.jpg", kind: "image", jobId: "" });
+    expect(asset.path).not.toBe(source);
+    fs.rmSync(source);
+    expect(fs.readFileSync(asset.path)).toEqual(bytes);
+
+    const ref = await services.referenceFromAsset(asset.id);
+    const [id] = h.coord.createJobs({ ...textJob("Tạo video từ ảnh trong thư viện"), kind: "video", mode: "reference", referenceIds: [ref.id] });
+    await until(() => settled(id));
+    expect(job(h, id)).toMatchObject({ state: "completed", execPath: "http" });
+    expect(h.gwCfg(account).sent?.[0].items[0]).toMatchObject({ type: "image", mime_type: "image/jpeg", data_base64: bytes.toString("base64") });
+  });
+
+  it("sends CSV paths and separately picked batch images over HTTP without a library entry", async () => {
     h = makeHarness({ gw: () => ({}) });
     const [account] = await seedAccounts(h, ["Mây"]);
     const services = new Services({
@@ -352,10 +391,24 @@ describe("Build 2.0 — images/videos over HTTP and path selection (R86–R92)",
       appInfo: () => ({}),
     });
     const settings = { kind: "video", mode: "text", accountPref: "auto", repeat: 1 } as const;
-    const source = path.resolve(import.meta.dirname, "fixtures/media/coffee.jpg");
-    const csv = "prompt,kind,mode,reference,repeat\nMove closer,video,text,,1\nMove away,video,text,,1";
-    const parsed = services.parseBatch(csv, settings, "batch.csv");
-    const rows = addBatchReference(parsed.rows, source, { fileExists: fs.existsSync, capabilities: h.coord.snapshot().capabilities });
+    const fixtures = path.resolve(import.meta.dirname, "fixtures/media");
+    const selected = path.join(h.dir, "outside-library.jpg");
+    fs.copyFileSync(path.join(fixtures, "flowers.jpg"), selected);
+    const selectedBytes = fs.readFileSync(selected).toString("base64");
+    const csv = "prompt,kind,mode,reference,repeat\nMove closer,video,text,coffee.jpg,1\nMove away,video,text,missing.jpg,1";
+    const parsed = services.parseBatch(csv, settings, "batch.csv", fixtures);
+    expect(parsed.rows[0]).toMatchObject({ mode: "reference", reference: path.join(fixtures, "coffee.jpg"), error: null });
+    expect(parsed.rows[1].error).toBe("Không tìm thấy ảnh tham chiếu");
+
+    const shell = { openFileDialog: async (kind: string) => { expect(kind).toBe("image"); return selected; } } as ShellOps;
+    const ipc = new IpcDispatcher(h.coord, services, shell, { testMode: false, log: () => undefined });
+    const picked = await ipc.dispatch("batch.pickReference", {});
+    if (!picked.ok) throw new Error(picked.error);
+    const ref = picked.data as { path: string; name: string };
+    expect(ref.path).not.toBe(selected);
+    fs.rmSync(selected);
+    expect(h.repo.queryAssets({}).total).toBe(0);
+    const rows = addBatchReference(parsed.rows, ref.path, { fileExists: fs.existsSync, capabilities: h.coord.snapshot().capabilities }, { line: 3, name: ref.name });
     const batch = h.coord.saveDraft({ name: "Reference batch", settings, rows });
     await services.startBatch(batch.id);
     const jobs = h.repo.jobsForBatch(batch.id);
@@ -363,10 +416,8 @@ describe("Build 2.0 — images/videos over HTTP and path selection (R86–R92)",
     await until(() => jobs.every(({ id }) => settled(id)));
     const sent = h.gwCfg(account).sent ?? [];
     expect(sent).toHaveLength(2);
-    for (const call of sent) {
-      expect(call.items[0]).toMatchObject({ type: "image", data_base64: fs.readFileSync(source).toString("base64") });
-      expect(call.prompt).toContain("first frame");
-    }
+    expect(sent.find((call) => call.prompt.includes("first frame: Move closer"))?.items[0]).toMatchObject({ type: "image", data_base64: fs.readFileSync(path.join(fixtures, "coffee.jpg")).toString("base64") });
+    expect(sent.find((call) => call.prompt.includes("first frame: Move away"))?.items[0]).toMatchObject({ type: "image", data_base64: selectedBytes });
   });
 
   it("an image job on an auto account runs over HTTP and lands in the library like a UI result", async () => {

@@ -1,6 +1,6 @@
 import { museExtendEligibility } from "@shared/museExtend";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { AlertTriangle, ArrowRightToLine, ChevronLeft, ChevronRight, Copy, ExternalLink, Film, FolderOpen, Heart, Image as ImageIcon, Images, Layers, Play, RefreshCw, Search, Trash2, Wand2, X } from "lucide-react";
+import { AlertTriangle, ArrowRightToLine, ChevronLeft, ChevronRight, Copy, ExternalLink, Film, FolderOpen, Heart, Image as ImageIcon, Images, Layers, Play, RefreshCw, Search, Trash2, Upload, Wand2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { formatBytes, formatDateTime, formatElapsed, formatNumber, formatTime } from "@shared/format";
@@ -36,6 +36,7 @@ export function Library() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [confirmTrash, setConfirmTrash] = useState<string[] | null>(null);
   const [rescanning, setRescanning] = useState(false);
+  const [importing, setImporting] = useState(false);
   const req = useRef(0);
   const parent = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -138,6 +139,23 @@ export function Library() {
     const b = await call<Batch>("batch.fromAssets", { assetIds: [...selected] }).catch(() => null);
     if (b) navigate(`/batch/${b.id}`);
   };
+  const importImage = async () => {
+    setImporting(true);
+    try {
+      const asset = await call<Asset | null>("library.importImage");
+      if (!asset) return;
+      pushToast({ tone: "ok", title: t("Đã thêm ảnh vào thư viện"), body: asset.filename ?? undefined }, 4000);
+      if (matches(asset)) {
+        parent.current?.scrollTo({ top: 0 });
+      } else {
+        setState({ lightbox: { assetId: asset.id, ids: [asset.id] } });
+      }
+    } catch {
+      /* toast */
+    } finally {
+      setImporting(false);
+    }
+  };
   const toggle = (id: string, e?: React.MouseEvent) => {
     setSelected((s) => {
       const n = new Set(s);
@@ -157,20 +175,25 @@ export function Library() {
       <SectionTitle
         sub={t("{total} tác phẩm", { total: formatNumber(total) })}
         actions={
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={<RefreshCw className={cx("size-4", rescanning && "animate-spin")} />}
-            onClick={async () => {
-              setRescanning(true);
-              const r = await call<{ missing: number; restored: number }>("library.rescan").catch(() => null);
-              setRescanning(false);
-              if (r) pushToast({ tone: "ok", title: t("Đã quét lại thư viện"), body: t("{missing} tệp không còn · {restored} tệp tìm lại được", { missing: r.missing, restored: r.restored }) }, 4000);
-              void load(false, null);
-            }}
-          >
-            {t("Quét lại")}
-          </Button>
+          <>
+            <Button size="sm" variant="primary" icon={<Upload className="size-4" />} loading={importing} onClick={() => void importImage()}>
+              {t("Tải ảnh lên")}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<RefreshCw className={cx("size-4", rescanning && "animate-spin")} />}
+              onClick={async () => {
+                setRescanning(true);
+                const r = await call<{ missing: number; restored: number }>("library.rescan").catch(() => null);
+                setRescanning(false);
+                if (r) pushToast({ tone: "ok", title: t("Đã quét lại thư viện"), body: t("{missing} tệp không còn · {restored} tệp tìm lại được", { missing: r.missing, restored: r.restored }) }, 4000);
+                void load(false, null);
+              }}
+            >
+              {t("Quét lại")}
+            </Button>
+          </>
         }
       >
         {t("Thư viện")}
@@ -416,7 +439,7 @@ export function Lightbox() {
               <dt className="text-ink-2">{t("Loại")}</dt>
               <dd className="flex items-center gap-1.5 text-ink">
                 {asset.kind === "image" ? <><ImageIcon className="size-3.5" />{" "}{t("Ảnh")}</> : <><Film className="size-3.5" /> {t("Video")}</>}
-                <SitePill site={asset.site} />
+                {asset.jobId && <SitePill site={asset.site} />}
               </dd>
               {asset.stepIndex ? (
                 <>

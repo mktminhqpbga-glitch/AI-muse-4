@@ -1,7 +1,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { AlertTriangle, CheckCircle2, Download, FileText, FolderOpen, Image as ImageIcon, Layers, Pause, Play, Plus, RotateCcw, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { addBatchReference, canAddBatchReference, CSV_SAMPLE, summarize } from "@shared/batchParse";
+import { addBatchReference, canAddBatchReference, CSV_SAMPLE, summarize, type ParseResult } from "@shared/batchParse";
 import { VERIFIED_CAPABILITIES } from "@shared/capabilities";
 import { BATCH_MAX_JOBS, REPEAT_MAX } from "@shared/constants";
 import { formatDateTime, formatElapsed, formatNumber } from "@shared/format";
@@ -120,6 +120,8 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
   const [settings, setSettings] = useState<BatchSettings>(draft?.settings ?? { kind: "image", mode: "text", accountPref: "auto", repeat: 1 });
   const [rows, setRows] = useState<BatchRow[]>(draft?.rows ?? []);
   const [text, setText] = useState("");
+  const [checkedText, setCheckedText] = useState("");
+  const [parseError, setParseError] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | undefined>();
   const [baseDir, setBaseDir] = useState<string | undefined>();
   const [parsing, setParsing] = useState(false);
@@ -128,12 +130,16 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
   const [draftId, setDraftId] = useState<string | null>(draft?.id ?? null);
   const [dragging, setDragging] = useState(false);
   const summary = useMemo(() => summarize(rows), [rows]);
+  const batchError = summary.batchError ?? parseError;
+  const needsCheck = text !== checkedText;
 
   const parse = async (arg: string, fname?: string, dir?: string) => {
     setParsing(true);
     try {
-      const r = await call<{ rows: BatchRow[] }>("batch.parse", { text: arg, fileName: fname, baseDir: dir, defaults: { kind: settings.kind, mode: settings.mode, repeat: settings.repeat } });
+      const r = await call<ParseResult>("batch.parse", { text: arg, fileName: fname, baseDir: dir, defaults: { kind: settings.kind, mode: settings.mode, repeat: settings.repeat } });
       setRows(r.rows);
+      setCheckedText(arg);
+      setParseError(r.rows.length ? null : r.batchError);
       if (!name && fname) setName(fname.replace(/\.(txt|csv)$/i, ""));
     } catch {
       /* toast */
@@ -151,11 +157,11 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
     void parse(r.text, r.fileName, r.baseDir);
   };
 
-  const pickReference = async () => {
+  const pickReference = async (line?: number) => {
     setBusy("reference");
     try {
-      const reference = await call<string | null>("batch.pickReference");
-      if (reference) setRows((current) => addBatchReference(current, reference, { fileExists: (p) => p === reference, capabilities: caps ?? VERIFIED_CAPABILITIES }));
+      const ref = await call<{ path: string; name: string } | null>("batch.pickReference");
+      if (ref) setRows((current) => addBatchReference(current, ref.path, { fileExists: (p) => p === ref.path, capabilities: caps ?? VERIFIED_CAPABILITIES }, { name: ref.name, line }));
     } catch {
       /* toast */
     } finally {
@@ -217,10 +223,10 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
             <Button variant="ghost" onClick={() => navigate("/batch")}>
               {t("Đóng")}
             </Button>
-            <Button onClick={() => void save(false)} loading={busy === "save"} disabled={!rows.length || !!busy || parsing}>
+            <Button onClick={() => void save(false)} loading={busy === "save"} disabled={!rows.length || !!busy || parsing || needsCheck}>
               {t("Lưu nháp")}
             </Button>
-            <Button variant="primary" icon={<Play className="size-4" />} loading={busy === "start"} disabled={!summary.validCount || !!summary.batchError || !!busy || parsing} onClick={() => void save(true)} title={summary.batchError ? t(summary.batchError) : undefined}>
+            <Button variant="primary" icon={<Play className="size-4" />} loading={busy === "start"} disabled={!summary.validCount || !!batchError || !!busy || parsing || needsCheck} onClick={() => void save(true)} title={needsCheck ? t("Kiểm danh sách") : batchError ? t(batchError) : undefined}>
               {t("Bắt đầu {totalJobs} lượt", { totalJobs: formatNumber(summary.totalJobs) })}
             </Button>
           </>
@@ -301,7 +307,7 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
               <Button size="sm" icon={<Upload className="size-4" />} onClick={() => void pick()} disabled={!!busy || parsing}>
                 {t("Chọn tệp…")}
               </Button>
-              <Button size="sm" icon={<ImageIcon className="size-4" />} onClick={() => void pickReference()} loading={busy === "reference"} disabled={!!busy || parsing || !rows.some(canAddBatchReference)}>
+              <Button size="sm" icon={<ImageIcon className="size-4" />} onClick={() => void pickReference()} loading={busy === "reference"} disabled={!!busy || parsing || needsCheck || !rows.some(canAddBatchReference)}>
                 {t("Thêm ảnh cho các dòng chưa có ảnh")}
               </Button>
               {summary.errorCount > 0 && (
@@ -313,15 +319,15 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
           </div>
         </div>
         <div className="glass-card flex min-h-0 flex-col overflow-hidden rounded-lg">
-          {summary.batchError && (
+          {batchError && (
             <div className="flex items-center gap-2 bg-danger-soft px-4 py-2 text-sm text-ink" role="alert">
-              <AlertTriangle className="size-4 text-danger-ink" /> {t(summary.batchError)}
+              <AlertTriangle className="size-4 text-danger-ink" /> {t(batchError)}
             </div>
           )}
           {rows.length === 0 ? (
             <Empty icon={<FileText className="size-6" />} title={t("Chưa có dòng nào")} body={t("Dán danh sách bên trái rồi bấm “Kiểm danh sách”, hoặc kéo thả tệp .txt/.csv vào đây.")} />
           ) : (
-            <RowsTable rows={rows} onRemove={(line) => setRows((r) => r.filter((x) => x.line !== line))} />
+            <RowsTable rows={rows} onPickReference={pickReference} locked={!!busy || parsing || needsCheck} onRemove={(line) => setRows((r) => r.filter((x) => x.line !== line))} />
           )}
         </div>
       </div>
@@ -340,12 +346,12 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
   );
 }
 
-function RowsTable({ rows, onRemove }: { rows: BatchRow[]; onRemove: (line: number) => void }) {
+function RowsTable({ rows, onRemove, onPickReference, locked }: { rows: BatchRow[]; onRemove: (line: number) => void; onPickReference: (line: number) => Promise<void>; locked: boolean }) {
   const parent = useRef<HTMLDivElement | null>(null);
   const v = useVirtualizer({ count: rows.length, getScrollElement: () => parent.current, estimateSize: () => 52, overscan: 10 });
   return (
     <>
-      <div className="grid h-10 shrink-0 grid-cols-[56px_1fr_90px_110px_60px_40px] items-center border-b border-line px-3 text-xs font-medium text-ink-2">
+      <div className="grid h-10 shrink-0 grid-cols-[48px_minmax(0,1fr)_60px_80px_40px_72px] items-center border-b border-line px-3 text-xs font-medium text-ink-2">
         <span>{t("Dòng")}</span>
         <span>{t("Prompt")}</span>
         <span>{t("Loại")}</span>
@@ -358,7 +364,7 @@ function RowsTable({ rows, onRemove }: { rows: BatchRow[]; onRemove: (line: numb
           {v.getVirtualItems().map((vi) => {
             const r = rows[vi.index];
             return (
-              <div key={r.line} className={cx("absolute inset-x-0 grid grid-cols-[56px_1fr_90px_110px_60px_40px] items-center border-b border-line px-3", r.error && "bg-danger-soft")} style={{ top: vi.start, height: 52 }}>
+              <div key={r.line} className={cx("absolute inset-x-0 grid grid-cols-[48px_minmax(0,1fr)_60px_80px_40px_72px] items-center border-b border-line px-3", r.error && "bg-danger-soft")} style={{ top: vi.start, height: 52 }}>
                 <span className="font-mono text-xs text-ink-2">#{r.line}</span>
                 <span className="min-w-0 pr-3">
                   <span className="block truncate text-sm text-ink" title={r.prompt}>
@@ -367,17 +373,22 @@ function RowsTable({ rows, onRemove }: { rows: BatchRow[]; onRemove: (line: numb
                   {r.error ? (
                     <span className="block truncate text-xs text-danger-ink">{t(r.error)}</span>
                   ) : r.reference ? (
-                    <span className="flex items-center gap-1 truncate text-xs text-ink-2" title={r.reference}>
-                      <ImageIcon className="size-3" aria-hidden /> {r.reference.split(/[\\/]/).pop()}
+                    <span className="flex items-center gap-1 text-xs text-ink-2" title={r.referenceName ?? r.reference}>
+                      <ImageIcon className="size-3 shrink-0" aria-hidden /> <span className="truncate">{r.referenceName ?? r.reference.split(/[\\/]/).pop()}</span>
                     </span>
                   ) : null}
                 </span>
                 <span className="text-sm text-ink-2">{r.kind === "image" ? t("Ảnh") : "Video"}</span>
                 <span className="text-sm text-ink-2">{r.mode === "text" ? t("Từ chữ") : t("Từ ảnh")}</span>
                 <span className="text-sm text-ink-2">{t("×{repeat}", { repeat: r.repeat })}</span>
-                <IconButton label={t("Bỏ dòng {line}", { line: r.line })} size="sm" onClick={() => onRemove(r.line)}>
-                  <X className="size-3.5" />
-                </IconButton>
+                <div className="flex justify-end">
+                  <IconButton label={t("Chọn ảnh cho dòng {line}", { line: r.line })} size="sm" disabled={locked || (!!r.error && !canAddBatchReference(r))} onClick={() => void onPickReference(r.line)}>
+                    <ImageIcon className="size-3.5" />
+                  </IconButton>
+                  <IconButton label={t("Bỏ dòng {line}", { line: r.line })} size="sm" disabled={locked} onClick={() => onRemove(r.line)}>
+                    <X className="size-3.5" />
+                  </IconButton>
+                </div>
               </div>
             );
           })}

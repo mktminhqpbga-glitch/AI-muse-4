@@ -255,7 +255,7 @@ export class IpcDispatcher {
         if (!f) return null;
         const ref = await s.addReferencePath(f);
         if (!ref.mime.startsWith("image/")) throw new CommandError("Chọn tệp ảnh PNG, JPG hoặc WebP");
-        return f;
+        return { path: ref.path, name: ref.name };
       }
       case "batch.saveDraft":
         return c.saveDraft(i as never);
@@ -435,6 +435,10 @@ export class IpcDispatcher {
         return c.repo.queryAssets(i as never);
       case "library.facets":
         return c.repo.libraryFacets();
+      case "library.importImage": {
+        const file = await this.sh.openFileDialog("image");
+        return file ? s.importLibraryImage(file) : null;
+      }
       case "library.reveal":
         this.sh.showItemInFolder(s.mustAssetFile(a.assetId).path);
         return null;

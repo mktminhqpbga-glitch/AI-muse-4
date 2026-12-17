@@ -257,6 +257,7 @@ export interface BatchRow {
   kind: JobKind;
   mode: JobMode;
   reference: string | null; // file path (draft) — becomes referenceId on start
+  referenceName?: string; // original name when the app copied the image into its reference store
   repeat: number;
   error: string | null;
 }
@@ -364,6 +365,7 @@ export interface ReferenceFile {
 
 export interface Asset {
   id: string;
+  /** Empty for an image imported directly into the library. */
   jobId: string;
   batchId: string | null;
   path: string;

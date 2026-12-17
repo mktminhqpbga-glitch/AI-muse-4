@@ -69,17 +69,24 @@ export class MediaStore {
     at: number;
     existingShas: string[];
     chain?: { id: string; step: number } | null;
+    asReferenceImage?: boolean;
   }): Promise<StoredMedia | { duplicateOf: string }> {
     if (!opts.bytes || opts.bytes.length === 0) throw new InvalidMediaError("Tệp tải về rỗng");
     const mime = sniffMediaMime(opts.bytes);
     if (!mime) throw new InvalidMediaError("Tệp tải về không phải ảnh/video hợp lệ");
     const kind: JobKind = mime.startsWith("video/") ? "video" : "image";
+    if (opts.asReferenceImage) {
+      const check = validateReference({ mime, bytes: opts.bytes.length, width: 1, height: 1 });
+      if (!check.ok) throw new InvalidMediaError(check.reason);
+    }
     if (kind !== opts.expectedKind) throw new InvalidMediaError(kind === "image" ? "Muse trả về ảnh thay vì video" : "Muse trả về video thay vì ảnh");
     const sha256 = createHash("sha256").update(opts.bytes).digest("hex");
     if (opts.existingShas.includes(sha256)) return { duplicateOf: sha256 };
-    const dir = this.stagingDir(opts.jobId);
+    const libraryDir = this.opts.libraryDir();
+    const stagingRoot = path.join(libraryDir, ".muse-staging");
+    const dir = path.join(stagingRoot, opts.jobId);
     fs.mkdirSync(dir, { recursive: true });
-    hideOnWindows(this.stagingRoot());
+    hideOnWindows(stagingRoot);
     const ext = MIME_EXT[mime] ?? "bin";
     const tmp = path.join(dir, `${randomUUID()}.${ext}.part`);
     const fd = fs.openSync(tmp, "w");
@@ -100,18 +107,25 @@ export class MediaStore {
       fs.rmSync(tmp, { force: true });
       throw new InvalidMediaError("Tệp không có kích thước/độ dài hợp lệ");
     }
+    if (opts.asReferenceImage) {
+      const check = validateReference({ mime, bytes: opts.bytes.length, width: probe.width, height: probe.height });
+      if (!check.ok) {
+        fs.rmSync(tmp, { force: true });
+        throw new InvalidMediaError(check.reason);
+      }
+    }
     const parts = libraryRelParts({ at: opts.at, batchName: opts.batchName, kind, jobId: opts.jobId, n: opts.n, ext, chain: opts.chain ?? null });
     const fileName = parts[parts.length - 1];
-    const finalDir = path.join(this.opts.libraryDir(), ...parts.slice(0, -1));
+    const finalDir = path.join(libraryDir, ...parts.slice(0, -1));
     fs.mkdirSync(finalDir, { recursive: true });
     let finalPath = path.join(finalDir, fileName);
     let k = 1;
     while (fs.existsSync(finalPath)) finalPath = path.join(finalDir, fileName.replace(/\.(\w+)$/, `-${k++}.$1`));
-    fs.renameSync(tmp, finalPath);
     if (probe.thumbnail?.length) {
       fs.mkdirSync(this.opts.thumbsDir, { recursive: true });
       fs.writeFileSync(this.thumbPath(sha256), probe.thumbnail);
     }
+    fs.renameSync(tmp, finalPath);
     return { path: finalPath, sha256, mime, width: probe.width, height: probe.height, durationMs: probe.durationMs, bytes: opts.bytes.length };
   }
 

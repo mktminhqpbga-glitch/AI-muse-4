@@ -15,6 +15,7 @@ const rowSchema = z.object({
   kind,
   mode,
   reference: z.string().max(1000).nullable(),
+  referenceName: z.string().max(300).optional(),
   repeat: z.number().int(),
   error: z.string().nullable(),
 });
@@ -169,6 +170,7 @@ export const COMMANDS = {
     limit: z.number().int().min(1).max(500).optional(),
   }),
   "library.facets": z.object({}),
+  "library.importImage": z.object({}),
   "library.reveal": z.object({ assetId: id }),
   "library.open": z.object({ assetId: id }),
   "library.copyFile": z.object({ assetId: id }),

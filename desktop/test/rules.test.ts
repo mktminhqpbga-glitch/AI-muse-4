@@ -120,6 +120,16 @@ describe("batch import — R11", () => {
     expect(updated[1]).toMatchObject({ kind: "video", mode: "reference", reference, repeat: 2, error: null });
     expect(updated.slice(2)).toEqual(rows.slice(2));
   });
+  it("uses a supplied image path despite a text default and lets a picker repair one missing path", () => {
+    const csv = 'prompt,kind,mode,reference,repeat\nA,video,text,C:\\ok.jpg,1\nB,video,reference,missing.jpg,1\nC,video,text,,1.5';
+    const { rows } = parseBatchText(csv, opts, "lo.csv");
+    expect(rows[0]).toMatchObject({ mode: "reference", error: null });
+    expect(rows[2]).toMatchObject({ repeat: 1, error: expect.any(String) });
+    const updated = addBatchReference(rows, "C:\\ok.jpg", opts, { line: 3, name: "New photo.jpg" });
+    expect(updated[1]).toMatchObject({ mode: "reference", referenceName: "New photo.jpg", error: null });
+    expect(updated[0]).toBe(rows[0]);
+    expect(updated[2]).toBe(rows[2]);
+  });
   it("txt skips blank and # lines", () => {
     const r = parseBatchText("# ghi chú\n\nmột\nhai\n", opts);
     expect(r.rows.map((x) => x.prompt)).toEqual(["một", "hai"]);

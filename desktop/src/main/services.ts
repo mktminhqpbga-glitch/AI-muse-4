@@ -1,7 +1,11 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { parseBatchText } from "../shared/batchParse";
-import { CHAT_ATTACH_FILE_MAX, canPreviewText, extOf } from "../shared/chat";
+import { CHAT_ATTACH_FILE_MAX, canPreviewText, extOf, outputExt, sanitizeFilename } from "../shared/chat";
+import { REF_MAX_BYTES } from "../shared/constants";
 import { enabledCapabilities } from "../shared/capabilities";
 import { formatDateTime } from "../shared/format";
 import { JOB_LABEL } from "../shared/jobMachine";
@@ -65,6 +69,10 @@ export class Services {
   }
 
   async addReferencePath(filePath: string): Promise<RefView> {
+    return this.addReferenceBytes(this.readReferencePath(filePath), path.basename(filePath));
+  }
+
+  private readReferencePath(filePath: string): Buffer {
     let st: fs.Stats;
     try {
       st = fs.statSync(filePath);
@@ -72,8 +80,8 @@ export class Services {
       throw new CommandError("Không tìm thấy tệp tham chiếu");
     }
     if (!st.isFile()) throw new CommandError("Đây không phải tệp media");
-    if (st.size > 20 * 1024 * 1024) throw new CommandError("Tệp tham chiếu lớn hơn 20 MB");
-    return this.addReferenceBytes(fs.readFileSync(filePath), path.basename(filePath));
+    if (st.size > REF_MAX_BYTES) throw new CommandError("Tệp tham chiếu lớn hơn 20 MB");
+    return fs.readFileSync(filePath);
   }
 
   // ---------------------------------------------------------------- Hỏi đáp attachments (Build 2.0 R82)
@@ -122,9 +130,18 @@ export class Services {
 
   // ---------------------------------------------------------------- batches (F4)
   parseBatch(text: string, defaults: { kind: JobKind; mode: JobMode; repeat: number }, fileName?: string, baseDir?: string) {
-    const resolve = (p: string) => (path.isAbsolute(p) || !baseDir ? p : path.join(baseDir, p));
-    const res = parseBatchText(text, { defaults, fileExists: (p) => fs.existsSync(resolve(p)), capabilities: enabledCapabilities(this.d.repo.listAccounts()) }, fileName);
-    if (baseDir) for (const r of res.rows) if (r.reference) r.reference = resolve(r.reference);
+    const resolve = (p: string) => {
+      if (/^file:\/\//i.test(p)) {
+        try { return fileURLToPath(p); } catch { return p; }
+      }
+      if (p.startsWith("~/")) return path.join(os.homedir(), p.slice(2));
+      return path.isAbsolute(p) || !baseDir ? p : path.resolve(baseDir, p);
+    };
+    const fileExists = (p: string) => {
+      try { return fs.statSync(resolve(p), { throwIfNoEntry: false })?.isFile() ?? false; } catch { return false; }
+    };
+    const res = parseBatchText(text, { defaults, fileExists, capabilities: enabledCapabilities(this.d.repo.listAccounts()) }, fileName);
+    for (const row of res.rows) if (row.reference) row.reference = resolve(row.reference);
     return res;
   }
 
@@ -179,6 +196,33 @@ export class Services {
   }
 
   // ---------------------------------------------------------------- library (F8)
+  async importLibraryImage(filePath: string): Promise<Asset> {
+    const stagingId = randomUUID();
+    const createdAt = this.now();
+    const media = this.d.media;
+    const stagingDir = media.stagingDir(stagingId);
+    try {
+      const stored = await media.store({ jobId: stagingId, n: 1, bytes: this.readReferencePath(filePath), expectedKind: "image", batchName: null, at: createdAt, existingShas: [], asReferenceImage: true });
+      if ("duplicateOf" in stored) throw new Error("Unexpected duplicate library import");
+      const filename = sanitizeFilename(path.basename(filePath), outputExt(null, null, stored.mime));
+      let asset: Asset;
+      try {
+        // The assets table requires a string job id. An empty id means a local import without a generation job.
+        asset = this.d.repo.insertAsset({ ...stored, jobId: "", batchId: null, kind: "image", accountAlias: null, filename, prompt: filename, createdAt });
+      } catch (e) {
+        fs.rmSync(stored.path, { force: true });
+        throw e;
+      }
+      this.d.emit("asset", asset);
+      return asset;
+    } catch (e) {
+      if (e instanceof InvalidMediaError) throw new CommandError(e.message);
+      throw e;
+    } finally {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+    }
+  }
+
   async trash(assetIds: string[]): Promise<{ trashed: number; failed: number }> {
     let trashed = 0;
     let failed = 0;
