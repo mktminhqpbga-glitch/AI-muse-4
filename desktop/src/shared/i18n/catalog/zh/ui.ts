@@ -248,6 +248,8 @@ export default {
   "Có ký tự lạ — tệp có thể không phải UTF-8. Mở tệp trong Notepad, chọn Lưu thành → Mã hoá UTF-8 rồi thử lại.": "出现异常字符 — 该文件可能不是 UTF-8。在记事本中打开文件，选择“另存为”→ UTF-8 编码，然后重试。",
   "Kiểm danh sách": "检查列表",
   "Chọn tệp…": "选择文件…",
+  "Thêm ảnh cho các dòng chưa có ảnh": "为没有图片的行添加图片",
+  "Chọn tệp ảnh PNG, JPG hoặc WebP": "请选择 PNG、JPG 或 WebP 图片",
   "Bỏ các dòng lỗi": "移除无效行",
   "Chưa có dòng nào": "尚无任何行",
   "Dán danh sách bên trái rồi bấm “Kiểm danh sách”, hoặc kéo thả tệp .txt/.csv vào đây.": "在左侧粘贴列表并点击“检查列表”，或将 .txt/.csv 文件拖放到这里。",

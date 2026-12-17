@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { onGenericFailure, onQuotaLimit } from "../src/shared/accountMachine";
-import { parseBatchText, summarize } from "../src/shared/batchParse";
+import { addBatchReference, parseBatchText, summarize } from "../src/shared/batchParse";
 import { enabledCapabilities, VERIFIED_CAPABILITIES } from "../src/shared/capabilities";
 import { formatElapsed, formatLatency, formatNumber } from "../src/shared/format";
 import { allowedActions, canTransition } from "../src/shared/jobMachine";
@@ -110,6 +110,15 @@ describe("batch import — R11", () => {
     const r = parseBatchText(txt, { ...opts, defaults: { ...opts.defaults, repeat: 2 } });
     expect(r.totalJobs).toBe(1200);
     expect(r.batchError).toBe("Tối đa 1.000 lượt/lô (đang là 1.200)");
+  });
+  it("adds the chosen image to text rows and rows missing a reference, leaving other rows as entered", () => {
+    const csv = 'prompt,kind,mode,reference,repeat\nA,video,text,,1\nB,video,reference,,2\nC,image,reference,C:\\ok.jpg,1\nD,video,invalid,,1';
+    const { rows } = parseBatchText(csv, opts, "lo.csv");
+    const reference = "/Users/minh/Pictures/dog.png";
+    const updated = addBatchReference(rows, reference, { ...opts, fileExists: (p) => p === reference });
+    expect(updated[0]).toMatchObject({ kind: "video", mode: "reference", reference, repeat: 1, error: null });
+    expect(updated[1]).toMatchObject({ kind: "video", mode: "reference", reference, repeat: 2, error: null });
+    expect(updated.slice(2)).toEqual(rows.slice(2));
   });
   it("txt skips blank and # lines", () => {
     const r = parseBatchText("# ghi chú\n\nmột\nhai\n", opts);

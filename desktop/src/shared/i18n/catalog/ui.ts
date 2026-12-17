@@ -248,6 +248,8 @@ export default {
   "Có ký tự lạ — tệp có thể không phải UTF-8. Mở tệp trong Notepad, chọn Lưu thành → Mã hoá UTF-8 rồi thử lại.": "Unexpected characters — the file may not be UTF-8. Open it in Notepad, choose Save as → UTF-8 encoding, then try again.",
   "Kiểm danh sách": "Check list",
   "Chọn tệp…": "Choose file…",
+  "Thêm ảnh cho các dòng chưa có ảnh": "Add an image to rows without one",
+  "Chọn tệp ảnh PNG, JPG hoặc WebP": "Choose a PNG, JPG, or WebP image",
   "Bỏ các dòng lỗi": "Remove invalid rows",
   "Chưa có dòng nào": "No rows yet",
   "Dán danh sách bên trái rồi bấm “Kiểm danh sách”, hoặc kéo thả tệp .txt/.csv vào đây.": "Paste a list on the left and click “Check list”, or drag and drop a .txt/.csv file here.",

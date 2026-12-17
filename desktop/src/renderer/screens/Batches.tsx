@@ -1,7 +1,8 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { AlertTriangle, CheckCircle2, Download, FileText, FolderOpen, Image as ImageIcon, Layers, Pause, Play, Plus, RotateCcw, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CSV_SAMPLE, summarize } from "@shared/batchParse";
+import { addBatchReference, canAddBatchReference, CSV_SAMPLE, summarize } from "@shared/batchParse";
+import { VERIFIED_CAPABILITIES } from "@shared/capabilities";
 import { BATCH_MAX_JOBS, REPEAT_MAX } from "@shared/constants";
 import { formatDateTime, formatElapsed, formatNumber } from "@shared/format";
 import type { Account, Batch, BatchRow, BatchSettings, CapabilityKey, Job, JobKind, JobMode } from "@shared/types";
@@ -122,7 +123,7 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
   const [fileName, setFileName] = useState<string | undefined>();
   const [baseDir, setBaseDir] = useState<string | undefined>();
   const [parsing, setParsing] = useState(false);
-  const [busy, setBusy] = useState<null | "save" | "start">(null);
+  const [busy, setBusy] = useState<null | "save" | "start" | "reference">(null);
   const [showSample, setShowSample] = useState(false);
   const [draftId, setDraftId] = useState<string | null>(draft?.id ?? null);
   const [dragging, setDragging] = useState(false);
@@ -148,6 +149,18 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
     setFileName(r.fileName);
     setBaseDir(r.baseDir);
     void parse(r.text, r.fileName, r.baseDir);
+  };
+
+  const pickReference = async () => {
+    setBusy("reference");
+    try {
+      const reference = await call<string | null>("batch.pickReference");
+      if (reference) setRows((current) => addBatchReference(current, reference, { fileExists: (p) => p === reference, capabilities: caps ?? VERIFIED_CAPABILITIES }));
+    } catch {
+      /* toast */
+    } finally {
+      setBusy(null);
+    }
   };
 
   const onDropFile = async (f: File) => {
@@ -194,7 +207,7 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
         e.preventDefault();
         setDragging(false);
         const f = Array.from(e.dataTransfer.files).find((x) => /\.(txt|csv)$/i.test(x.name));
-        if (f) void onDropFile(f);
+        if (f && !busy && !parsing) void onDropFile(f);
       }}
     >
       <SectionTitle
@@ -204,10 +217,10 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
             <Button variant="ghost" onClick={() => navigate("/batch")}>
               {t("Đóng")}
             </Button>
-            <Button onClick={() => void save(false)} loading={busy === "save"} disabled={!rows.length}>
+            <Button onClick={() => void save(false)} loading={busy === "save"} disabled={!rows.length || !!busy || parsing}>
               {t("Lưu nháp")}
             </Button>
-            <Button variant="primary" icon={<Play className="size-4" />} loading={busy === "start"} disabled={!summary.validCount || !!summary.batchError} onClick={() => void save(true)} title={summary.batchError ? t(summary.batchError) : undefined}>
+            <Button variant="primary" icon={<Play className="size-4" />} loading={busy === "start"} disabled={!summary.validCount || !!summary.batchError || !!busy || parsing} onClick={() => void save(true)} title={summary.batchError ? t(summary.batchError) : undefined}>
               {t("Bắt đầu {totalJobs} lượt", { totalJobs: formatNumber(summary.totalJobs) })}
             </Button>
           </>
@@ -282,11 +295,14 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
               </p>
             )}
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="primary" onClick={() => void parse(text, fileName, baseDir)} loading={parsing} disabled={!text.trim()}>
+              <Button size="sm" variant="primary" onClick={() => void parse(text, fileName, baseDir)} loading={parsing} disabled={!text.trim() || !!busy}>
                 {t("Kiểm danh sách")}
               </Button>
-              <Button size="sm" icon={<Upload className="size-4" />} onClick={() => void pick()}>
+              <Button size="sm" icon={<Upload className="size-4" />} onClick={() => void pick()} disabled={!!busy || parsing}>
                 {t("Chọn tệp…")}
+              </Button>
+              <Button size="sm" icon={<ImageIcon className="size-4" />} onClick={() => void pickReference()} loading={busy === "reference"} disabled={!!busy || parsing || !rows.some(canAddBatchReference)}>
+                {t("Thêm ảnh cho các dòng chưa có ảnh")}
               </Button>
               {summary.errorCount > 0 && (
                 <Button size="sm" variant="ghost" onClick={() => setRows((r) => r.filter((x) => !x.error))}>

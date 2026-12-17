@@ -230,6 +230,8 @@ export default {
   "Có ký tự lạ — tệp có thể không phải UTF-8. Mở tệp trong Notepad, chọn Lưu thành → Mã hoá UTF-8 rồi thử lại.": "文字化けしています。ファイルがUTF-8ではない可能性があります。メモ帳でファイルを開き、「名前を付けて保存」→「UTF-8」を選択してから、もう一度お試しください。",
   "Kiểm danh sách": "リストを確認",
   "Chọn tệp…": "ファイルを選択…",
+  "Thêm ảnh cho các dòng chưa có ảnh": "画像がない行に画像を追加",
+  "Chọn tệp ảnh PNG, JPG hoặc WebP": "PNG、JPG、またはWebP画像を選択してください",
   "Bỏ các dòng lỗi": "無効な行を削除",
   "Chưa có dòng nào": "行はまだありません",
   "Dán danh sách bên trái rồi bấm “Kiểm danh sách”, hoặc kéo thả tệp .txt/.csv vào đây.": "左側にリストを貼り付けて「リストを確認」をクリックするか、.txt/.csvファイルをここにドラッグ＆ドロップしてください。",

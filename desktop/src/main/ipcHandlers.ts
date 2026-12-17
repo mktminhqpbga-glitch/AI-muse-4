@@ -250,6 +250,13 @@ export class IpcDispatcher {
         const text = fs.readFileSync(f, "utf8");
         return { text, fileName: path.basename(f), baseDir: path.dirname(f) };
       }
+      case "batch.pickReference": {
+        const f = await this.sh.openFileDialog("image");
+        if (!f) return null;
+        const ref = await s.addReferencePath(f);
+        if (!ref.mime.startsWith("image/")) throw new CommandError("Chọn tệp ảnh PNG, JPG hoặc WebP");
+        return f;
+      }
       case "batch.saveDraft":
         return c.saveDraft(i as never);
       case "batch.start":

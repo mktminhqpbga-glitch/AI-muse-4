@@ -77,6 +77,7 @@ export const COMMANDS = {
 
   "batch.parse": z.object({ text: z.string().max(5_000_000), fileName: z.string().max(300).optional(), baseDir: z.string().max(1000).optional(), defaults: z.object({ kind, mode, repeat: z.number().int().min(1).max(4) }) }),
   "batch.pickFile": z.object({}),
+  "batch.pickReference": z.object({}),
   "batch.saveDraft": z.object({ id: z.string().max(100).nullable().optional(), name: z.string().max(120), settings: batchSettings, rows: z.array(rowSchema).max(5000) }),
   "batch.start": z.object({ id }),
   "batch.pause": z.object({ id }),

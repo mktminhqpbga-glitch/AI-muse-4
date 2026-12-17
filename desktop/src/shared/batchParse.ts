@@ -60,16 +60,26 @@ export function looksLikeCsv(text: string, fileName?: string): boolean {
   return /^"?prompt"?\s*(,|$)/.test(first);
 }
 
-function validateRow(row: BatchRow, opts: ParseOptions): BatchRow {
+const missingReference = "Chế độ “Từ ảnh” cần đường dẫn ảnh tham chiếu";
+
+function validateRow(row: BatchRow, opts: Pick<ParseOptions, "fileExists" | "capabilities">): BatchRow {
   const p = validatePrompt(row.prompt);
   let error: string | null = null;
   if (!row.prompt.trim()) error = "Thiếu prompt";
   else if (!p.ok) error = p.reason;
   else if (row.repeat < REPEAT_MIN || row.repeat > REPEAT_MAX || !Number.isInteger(row.repeat)) error = `Số lần lặp phải từ ${REPEAT_MIN} đến ${REPEAT_MAX}`;
-  else if (row.mode === "reference" && !row.reference) error = "Chế độ “Từ ảnh” cần đường dẫn ảnh tham chiếu";
+  else if (row.mode === "reference" && !row.reference) error = missingReference;
   else if (row.reference && !opts.fileExists(row.reference)) error = "Không tìm thấy ảnh tham chiếu";
   else if (!opts.capabilities[capKey(row.kind, row.mode)]) error = "Chế độ chưa hỗ trợ trên phiên bản Muse hiện tại";
   return { ...row, prompt: p.ok ? p.value : row.prompt.trim(), error };
+}
+
+export function canAddBatchReference(row: BatchRow): boolean {
+  return !row.reference && (!row.error || row.error === missingReference);
+}
+
+export function addBatchReference(rows: BatchRow[], reference: string, opts: Pick<ParseOptions, "fileExists" | "capabilities">): BatchRow[] {
+  return rows.map((row) => canAddBatchReference(row) ? validateRow({ ...row, mode: "reference", reference }, opts) : row);
 }
 
 export function parseBatchText(text: string, opts: ParseOptions, fileName?: string): ParseResult {

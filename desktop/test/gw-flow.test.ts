@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { publicJob } from "../src/shared/jobMachine";
+import { addBatchReference } from "../src/shared/batchParse";
 import { defaultFakeReply, FakeHttpChannel } from "../src/main/adapter/fakeGateway";
 import { job, makeHarness, seedAccounts, settle, textJob, type Harness } from "./helpers";
 import { Services } from "../src/main/services";
@@ -314,6 +315,36 @@ describe("Build 2.0 — chat over the direct channel (R81–R85, R93–R95)", ()
 });
 
 describe("Build 2.0 — images/videos over HTTP and path selection (R86–R92)", () => {
+  it("sends the chosen batch image with each video prompt originally imported in text mode", async () => {
+    h = makeHarness({ gw: () => ({}) });
+    const [account] = await seedAccounts(h, ["Mây"]);
+    const services = new Services({
+      repo: h.repo,
+      coord: h.coord,
+      media: h.media,
+      os: { trashItem: async () => undefined, showItemInFolder: () => undefined, openPath: async () => "", copyFileToClipboard: () => undefined },
+      emit: () => undefined,
+      logFiles: () => [],
+      appInfo: () => ({}),
+    });
+    const settings = { kind: "video", mode: "text", accountPref: "auto", repeat: 1 } as const;
+    const source = path.resolve(import.meta.dirname, "fixtures/media/coffee.jpg");
+    const csv = "prompt,kind,mode,reference,repeat\nMove closer,video,text,,1\nMove away,video,text,,1";
+    const parsed = services.parseBatch(csv, settings, "batch.csv");
+    const rows = addBatchReference(parsed.rows, source, { fileExists: fs.existsSync, capabilities: h.coord.snapshot().capabilities });
+    const batch = h.coord.saveDraft({ name: "Reference batch", settings, rows });
+    await services.startBatch(batch.id);
+    const jobs = h.repo.jobsForBatch(batch.id);
+    expect(jobs).toHaveLength(2);
+    await until(() => jobs.every(({ id }) => settled(id)));
+    const sent = h.gwCfg(account).sent ?? [];
+    expect(sent).toHaveLength(2);
+    for (const call of sent) {
+      expect(call.items[0]).toMatchObject({ type: "image", data_base64: fs.readFileSync(source).toString("base64") });
+      expect(call.prompt).toContain("first frame");
+    }
+  });
+
   it("an image job on an auto account runs over HTTP and lands in the library like a UI result", async () => {
     h = makeHarness({ gw: () => ({}) });
     const [a] = await seedAccounts(h, ["Mây"]);
