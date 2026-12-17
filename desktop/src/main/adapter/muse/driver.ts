@@ -552,7 +552,7 @@ export class MuseDriver implements MuseAdapter {
         otherStable = 0;
         continue;
       }
-      // Agent finished with no media of the requested kind.
+      // The text bubble may be finished before the requested media arrives.
       if (s.agentText !== lastText) {
         lastText = s.agentText;
         quietSince = this.now();
@@ -581,15 +581,16 @@ export class MuseDriver implements MuseAdapter {
         continue;
       }
       const graceOver = quietFor >= TIMEOUTS.refusalGrace[kind] && quietFor >= TIMEOUTS.refusalPolls * TIMEOUTS.pollMs;
+      const reply = classifyMuseReply(s.agentText);
       // Muse said its own tool/service failed (upstream 502, INTERNAL …): nothing will arrive — not a refusal (R64).
-      if (graceOver && classifyMuseReply(s.agentText) === "provider_error") throw replyError(s.agentText);
+      if (graceOver && reply === "provider_error") throw replyError(s.agentText);
       const threadRef = remoteRef ?? (s.path.startsWith("/thread/") ? s.path : null);
       if (graceOver && !reloaded && threadRef) {
         await reopenOnce(threadRef, quietFor, "muse result not seen after reply, re-opening thread");
         continue;
       }
-      // Says it produced a file, or offers to animate the result — keep waiting for the attachment.
-      if (TEXT.mediaReport.test(s.agentText) || TEXT.mediaOffer.test(s.agentText)) continue;
+      // A video can arrive in a separate bubble well after this one. Only an explicit refusal ends that wait early.
+      if (reply === "media_pending" || (kind === "video" && reply === "unknown")) continue;
       if (graceOver) throw replyError(s.agentText);
     }
     throw new AdapterError("AMBIGUOUS_SUBMIT", coverOnly ? "Muse đã tạo video nhưng trang chưa tải được tệp video" : "Quá thời gian chờ Muse trả kết quả", { afterSend: true });
@@ -807,7 +808,6 @@ export class MuseDriver implements MuseAdapter {
           lastText = "";
           continue;
         }
-        if (c !== "media_pending") throw new AdapterError("AMBIGUOUS_SUBMIT", `Muse trả lời nhưng không có video kéo dài: “${a.answerText.slice(0, 160)}”`, afterSend);
       }
       await this.wait(TIMEOUTS.pollMs, hooks.signal);
     }

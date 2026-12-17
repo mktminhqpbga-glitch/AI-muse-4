@@ -109,7 +109,7 @@ describe("workspace upload (gateway/upload.ts)", () => {
 });
 
 import { normaliseHistory, stripAttachmentMarkers } from "../src/shared/gateway/events";
-import { attachmentName, matchTurn } from "../src/main/httpRunner";
+import { attachmentName, matchTurn, sentText } from "../src/main/httpRunner";
 
 describe("live 01/11 — Muse's copy of a message with attachments", () => {
   // Shapes captured from /chat/history on the VPS (paths shortened, no personal data).
@@ -142,6 +142,17 @@ describe("live 01/11 — Muse's copy of a message with attachments", () => {
     const own = "[note:đây là dòng của agent]\nCâu hỏi";
     const h = normaliseHistory({ result: { chat_events: [{ event_name: "message.user", display_text: own }] } })!;
     expect(matchTurn(h, own, null)).toMatchObject({ kind: "found" });
+  });
+
+  it("matches either exact version of the video prompt without confusing two matching turns", () => {
+    const previous = "Animate the attached image into a short video, using it as the first frame: Mèo chạy";
+    const current = sentText({ kind: "video", mode: "reference", prompt: "Mèo chạy" }, "image");
+    const history = (...prompts: string[]) => normaliseHistory({ result: { chat_events: prompts.map((prompt) => ({ event_name: "message.user", display_text: prompt })) } })!;
+    expect(matchTurn(history(previous), current, null, previous)).toMatchObject({ kind: "found" });
+    expect(matchTurn(history(current), current, null, previous)).toMatchObject({ kind: "found" });
+    expect(matchTurn(history(previous, current), current, null, previous)).toEqual({ kind: "ambiguous" });
+    expect(matchTurn(history(previous, current), current, 1, previous)).toMatchObject({ kind: "found" });
+    expect(sentText({ kind: "chat", mode: "text", prompt: "Mèo chạy" })).toBe("Mèo chạy");
   });
 
   it("attachment names never carry the local Windows path", () => {

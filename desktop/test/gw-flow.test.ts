@@ -198,6 +198,30 @@ describe("Build 2.0 — chat over the direct channel (R81–R85, R93–R95)", ()
     expect(h.gwCfg(h.repo.listAccounts()[0].id).sent!.filter((x) => x.prompt.includes("never"))).toHaveLength(1);
   });
 
+  it("a terminal HTTP text reply does not end a video job before its late attachment arrives", async () => {
+    h = makeHarness({ gw: () => ({ reply: (prompt) => ({ ...defaultFakeReply(prompt), text: "Dạ, em đang tạo video. Xong em gửi ngay nhé.", filesLateMs: 450 }) }) });
+    const [account] = await seedAccounts(h, ["Mây"]);
+    const [id] = h.coord.createJobs({ ...textJob("mèo đứng dậy và chạy chơi"), kind: "video" });
+    await until(() => settled(id));
+    expect(job(h, id)).toMatchObject({ state: "completed", execPath: "http" });
+    expect(h.repo.assetsForJob(id)).toMatchObject([{ kind: "video" }]);
+    const sent = h.gwCfg(account).sent ?? [];
+    expect(sent).toHaveLength(1);
+    expect(sent[0].prompt).toContain("mèo đứng dậy và chạy chơi");
+    expect(sent[0].prompt).toContain("Send exactly one final message with the finished video attached.");
+  });
+
+  it("a video still missing at the HTTP deadline is sent for review without resending the prompt", async () => {
+    const progress = "Dạ, em đang tạo video. Xong em gửi ngay nhé.";
+    h = makeHarness({ gw: () => ({ reply: () => ({ text: progress }) }), httpTimings: { timeoutMs: { chat: 3_000, image: 3_000, video: 500 } } });
+    const [account] = await seedAccounts(h, ["Mây"]);
+    const [id] = h.coord.createJobs({ ...textJob("mèo đứng dậy và chạy chơi"), kind: "video" });
+    await until(() => settled(id));
+    expect(job(h, id)).toMatchObject({ state: "needs_review", resultText: progress });
+    expect(h.repo.assetsForJob(id)).toHaveLength(0);
+    expect(h.gwCfg(account).sent).toHaveLength(1);
+  });
+
   it("live 01/11: a ready-but-unfinished message (commentary preamble or first streamed words) never completes a chat; the final answer does", async () => {
     // completeMs ≫ stableGapMs: the early message sits unchanged in history for many stable gaps before the answer is done.
     h = makeHarness({

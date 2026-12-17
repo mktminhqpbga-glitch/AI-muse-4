@@ -231,7 +231,7 @@ export class HttpJobRunner {
 
   // ------------------------------------------------------------------ inputs
   /**
-   * R82 — prompt verbatim; attachments (types/sizes the HTTP path is proven for; the scheduler checked them): images
+   * R82 — chat prompt verbatim; attachments (types/sizes the HTTP path is proven for; the scheduler checked them): images
    * inline, documents/videos inline up to INLINE_DOC_MAX_BYTES, bigger ones uploaded to the account workspace and sent
    * as `file_ref` (upload.ts).
    */
@@ -289,7 +289,7 @@ export class HttpJobRunner {
         continue;
       }
       for (const it of group) {
-        const m = matchTurn(hist, this.text(it.job, accountId), it.job.baselineUserMsgs);
+        const m = this.matchJobTurn(hist, it.job, accountId);
         if (m.kind !== "found") continue;
         const vids = wantedMedia("video", m.turn.files);
         if (vids.length !== 1 || vids[0].byteLen === null || vids[0].byteLen !== it.bytes) continue;
@@ -305,6 +305,13 @@ export class HttpJobRunner {
   private text(job: JobRow, accountId: string): string {
     if (job.operation !== "extend") return sentText(job, this.refMedia(job));
     return buildMuseExtendMessage(this.extendSource(job, accountId).output, job.extendMode ?? "auto", job.directive);
+  }
+
+  private matchJobTurn(history: GwHistory, job: JobRow, accountId: string) {
+    const current = this.text(job, accountId);
+    // Jobs sent before the single-message instruction still need to match their exact original prompt.
+    const previous = job.kind === "video" && job.operation !== "extend" ? buildMessage(job.kind, job.mode, job.prompt, this.refMedia(job)) : undefined;
+    return matchTurn(history, current, job.baselineUserMsgs, previous);
   }
 
   /** The `gw:` Muse source of an extend step's video, owned by this account; otherwise the step cannot run here. */
@@ -375,7 +382,7 @@ export class HttpJobRunner {
       }
       if (hist) {
         reads++;
-        const verdict = matchTurn(hist, this.text(job, accountId), job.baselineUserMsgs);
+        const verdict = this.matchJobTurn(hist, job, accountId);
         this.o.log("info", "job", "job.reconcile", { jobId, read: reads, verdict: verdict.kind });
         if (verdict.kind === "found") {
           this.o.setJob(jobId, "submitted", { acceptedAt: job.acceptedAt ?? this.o.now() });
@@ -424,7 +431,7 @@ export class HttpJobRunner {
     });
     let lastDone: { at: number; updated: number | null } | null = null;
     let streamLostCounted = false;
-    // A media turn that looks done without its image/video yet: re-read for up to mediaGraceMs (HTTP_MEDIA_GRACE_MS).
+    // Muse can finish a text bubble while a video is still rendering. Keep reading within the job's deadline.
     let mediaWaitSince: number | null = null;
     // A reply with no final answer message (files only, live 01/11): the conversation list must say done on two reads
     // a stable gap apart with the same output, so a list that still shows the previous turn never ends this one.
@@ -436,12 +443,14 @@ export class HttpJobRunner {
         const waitMs = mediaWaitSince !== null || sessionDoneSince ? t.stableGapMs : completed ? 0 : lastDone ? t.stableGapMs : t.historyFallbackMs;
         if (waitMs > 0) {
           await new Promise<void>((res) => {
-            const timer = setTimeout(res, waitMs);
-            wake = () => {
+            const finish = () => {
               clearTimeout(timer);
+              signal.removeEventListener("abort", finish);
               res();
             };
-            signal.addEventListener("abort", () => res(), { once: true });
+            const timer = setTimeout(finish, waitMs);
+            wake = finish;
+            signal.addEventListener("abort", finish, { once: true });
           });
           wake = null;
         }
@@ -466,7 +475,7 @@ export class HttpJobRunner {
           if (channelDownSince !== null && Date.now() - channelDownSince >= t.reconcileGiveUpMs) throw new TurnFailed("HTTP_STREAM_LOST", "Chưa lấy được kết quả — kênh trực tiếp lỗi", true);
           continue;
         }
-        const m = matchTurn(hist, this.text(job, accountId), job.baselineUserMsgs);
+        const m = this.matchJobTurn(hist, job, accountId);
         const turn = m.kind === "found" ? m.turn : null;
         const files = () => mergeFiles(turn?.files ?? [], eventFiles);
         // Workspace files of the turns before this one (an extend reply re-attaches its source: never the result).
@@ -490,7 +499,9 @@ export class HttpJobRunner {
             const waitForMedia = kind !== "chat" && turn.status !== "failed" && !wantedMedia(kind, files()).length;
             if (!waitForMedia) return result();
             mediaWaitSince ??= Date.now();
-            if (Date.now() - mediaWaitSince >= t.mediaGraceMs) return result();
+            const reply = classifyMuseReply(turn.assistant?.text ?? "");
+            const videoMayArrive = kind === "video" && !turn.choices?.length && (reply === "unknown" || reply === "media_pending");
+            if (!videoMayArrive && Date.now() - mediaWaitSince >= t.mediaGraceMs) return result();
           }
           if (!done || prev?.updated !== upd) lastDone = { at: Date.now(), updated: upd };
         } else lastDone = null;
@@ -627,7 +638,7 @@ export class HttpJobRunner {
       if (cls === "media_pending") throw new TurnFailed("UNKNOWN", "Muse báo đã tạo tệp nhưng lượt không có tệp nào", true);
       const other = files.length && job.kind === "video" && files.some((f) => f.mime?.startsWith("image/"));
       if (other) throw new TurnFailed("UNKNOWN", "Muse trả về ảnh thay vì video", true);
-      throw new TurnFailed("UNKNOWN", "Muse không trả về tệp nào", !!text.trim());
+      throw new TurnFailed("UNKNOWN", "Muse không trả về tệp nào", job.kind === "video" || !!text.trim());
     }
     // R58 — an extend step accepts exactly one new video with a valid workspace locator; anything else goes to review
     // (never re-sent), like the UI path. Candidates are fetched first so nothing ambiguous reaches the library.
@@ -738,7 +749,10 @@ export function attachmentName(ref: { filename?: string | null; sha256: string; 
 
 /** The exact text sent for a job (reconcile matches on it); a video reference picks the edit-video template like the UI path. */
 export function sentText(job: Pick<JobRow, "kind" | "mode" | "prompt">, referenceMedia?: "image" | "video"): string {
-  return job.kind === "chat" ? job.prompt : buildMessage(job.kind, job.mode, job.prompt, referenceMedia);
+  if (job.kind === "chat") return job.prompt;
+  const message = buildMessage(job.kind, job.mode, job.prompt, referenceMedia);
+  if (job.kind !== "video") return message;
+  return `${message}\n\nProcess the request before replying. Send exactly one final message with the finished video attached. Do not send a separate acknowledgement or progress message. If the video cannot be made, explain why in one message.`;
 }
 
 /**
@@ -763,16 +777,17 @@ function mergeFiles(a: GwFile[], b: GwFile[]): GwFile[] {
  * R93 — find this job's turn. New conversation: a user message equal to the prompt (exactly one). Continuation: the
  * (baseline+1)-th user message must be equal to the prompt and be the only new one.
  */
-export function matchTurn(h: GwHistory, prompt: string, baseline: number | null): { kind: "found"; turn: GwTurn } | { kind: "missing" } | { kind: "ambiguous" } {
+export function matchTurn(h: GwHistory, prompt: string, baseline: number | null, previousPrompt?: string): { kind: "found"; turn: GwTurn } | { kind: "missing" } | { kind: "ambiguous" } {
+  const matches = (t: GwTurn) => userSaid(prompt, t) || (previousPrompt !== undefined && userSaid(previousPrompt, t));
   if (baseline === null) {
-    const hits = h.turns.filter((t) => userSaid(prompt, t));
+    const hits = h.turns.filter(matches);
     if (hits.length === 1) return { kind: "found", turn: hits[0] };
     if (hits.length > 1 || (h.turns.length > 0 && hits.length === 0)) return h.turns.length ? { kind: "ambiguous" } : { kind: "missing" };
     return { kind: "missing" };
   }
   if (h.userMsgs <= baseline) return { kind: "missing" };
   const t = h.turns[baseline];
-  if (h.userMsgs === baseline + 1 && t && userSaid(prompt, t)) return { kind: "found", turn: t };
+  if (h.userMsgs === baseline + 1 && t && matches(t)) return { kind: "found", turn: t };
   return { kind: "ambiguous" };
 }
 

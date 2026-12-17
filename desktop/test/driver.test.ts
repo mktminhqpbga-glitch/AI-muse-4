@@ -306,6 +306,12 @@ describe("MuseDriver.observe", () => {
   it("a reply that reports a produced file is not a refusal (keeps waiting)", async () => {
     await expect(obs({ states: [{ path: ref, agentCount: 1, agentText: "Saved as output.webp" }] }, "image", 60_000)).rejects.toMatchObject({ cls: "AMBIGUOUS_SUBMIT" });
   });
+  it("waits for a video that arrives in a later message after an ordinary acknowledgement", async () => {
+    const progress = { path: ref, agentCount: 1, agentText: "Dạ, em đang tạo video từ ảnh này. Xong em gửi ngay nhé." };
+    const video = { tid: "hatch-chat-attachment-presentation-video", hasVideo: true, src: "blob:video", vSrc: "blob:video", iSrc: "", w: 1280, h: 720 };
+    const result = await obs({ states: [...Array.from({ length: 110 }, () => progress), { ...progress, agentCount: 2, media: [video] }] }, "video");
+    expect(result.media).toMatchObject([{ src: "blob:video", kind: "video" }]);
+  });
   describe("issue #27 — a video that shows only its cover picture", () => {
     const cover = { tid: "hatch-chat-attachment-presentation-video", hasVideo: false, src: "blob:cover", vSrc: "", iSrc: "blob:cover", w: 1280, h: 720 };
     const video = { ...cover, hasVideo: true, src: "blob:v", vSrc: "blob:v" };
