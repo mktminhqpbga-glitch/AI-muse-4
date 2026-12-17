@@ -1,14 +1,14 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { AlertTriangle, CheckCircle2, Download, FileText, FolderOpen, Image as ImageIcon, Layers, Pause, Play, Plus, RotateCcw, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { addBatchReference, canAddBatchReference, canPickBatchReference, CSV_SAMPLE, summarize, type ParseResult } from "@shared/batchParse";
+import { addBatchReference, canAddBatchReference, canPickBatchReference, CSV_SAMPLE, planBatch, summarize, type ParseResult } from "@shared/batchParse";
 import { VERIFIED_CAPABILITIES } from "@shared/capabilities";
 import { BATCH_MAX_JOBS, REPEAT_MAX } from "@shared/constants";
 import { formatDateTime, formatElapsed, formatNumber } from "@shared/format";
 import type { Account, Batch, BatchRow, BatchSettings, CapabilityKey, Job, JobKind, JobMode } from "@shared/types";
 import { Avatar } from "../components/Avatar";
 import { Confirm, Dialog, Menu } from "../components/Overlay";
-import { Button, Empty, IconButton, Pill, SectionTitle, Segmented, Spinner, TextInput } from "../components/ui";
+import { Button, Empty, IconButton, Pill, SectionTitle, Segmented, Spinner, Switch, TextInput } from "../components/ui";
 import { act, call } from "../lib/api";
 import { useNow } from "../lib/hooks";
 import { useJobList } from "../lib/jobs";
@@ -129,7 +129,7 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
   const [showSample, setShowSample] = useState(false);
   const [draftId, setDraftId] = useState<string | null>(draft?.id ?? null);
   const [dragging, setDragging] = useState(false);
-  const summary = useMemo(() => summarize(rows), [rows]);
+  const summary = useMemo(() => planBatch(rows, !!settings.firstImageReference, caps ?? VERIFIED_CAPABILITIES), [rows, settings.firstImageReference, caps]);
   const batchError = summary.batchError ?? parseError;
   const needsCheck = text !== checkedText;
 
@@ -279,6 +279,11 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
               <span className="text-sm text-ink-2">{t("Lặp mỗi dòng")}</span>
               <Segmented label={t("Lặp")} size="sm" value={String(settings.repeat)} onChange={(v) => setSettings((s) => ({ ...s, repeat: Number(v) }))} options={Array.from({ length: REPEAT_MAX }, (_, i) => ({ value: String(i + 1), label: t("×{i}", { i: i + 1 }) }))} />
             </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm font-medium text-ink">{t("Dùng ảnh từ dòng đầu")}</span>
+              <Switch label={t("Dùng ảnh từ dòng đầu")} checked={!!settings.firstImageReference} disabled={!!busy || parsing} onChange={(firstImageReference) => setSettings((s) => ({ ...s, firstImageReference }))} />
+            </div>
+            {settings.firstImageReference && <p className="text-xs text-ink-2">{t("Dòng đầu tạo một lượt ảnh. Các dòng sau chưa chọn ảnh sẽ dùng ảnh đầu tiên được lưu.")}</p>}
             <div className="flex items-center gap-3">
               <span className="text-sm text-ink-2">{t("Tài khoản")}</span>
               <Menu
@@ -325,9 +330,9 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
               <Button size="sm" icon={<FolderOpen className="size-4" />} onClick={() => void pickReferenceDir()} loading={busy === "folder"} disabled={!text.trim() || !!busy || parsing}>
                 {t("Chọn thư mục ảnh")}
               </Button>
-              <Button size="sm" icon={<ImageIcon className="size-4" />} onClick={() => void pickReference()} loading={busy === "reference"} disabled={!!busy || parsing || needsCheck || !rows.some(canAddBatchReference)}>
+              {!settings.firstImageReference && <Button size="sm" icon={<ImageIcon className="size-4" />} onClick={() => void pickReference()} loading={busy === "reference"} disabled={!!busy || parsing || needsCheck || !rows.some(canAddBatchReference)}>
                 {t("Thêm ảnh cho các dòng chưa có ảnh")}
-              </Button>
+              </Button>}
               {summary.errorCount > 0 && (
                 <Button size="sm" variant="ghost" onClick={() => setRows((r) => r.filter((x) => !x.error))}>
                   {t("Bỏ các dòng lỗi")}
@@ -345,7 +350,7 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
           {rows.length === 0 ? (
             <Empty icon={<FileText className="size-6" />} title={t("Chưa có dòng nào")} body={t("Dán danh sách bên trái rồi bấm “Kiểm danh sách”, hoặc kéo thả tệp .txt/.csv vào đây.")} />
           ) : (
-            <RowsTable rows={rows} onPickReference={pickReference} locked={!!busy || parsing || needsCheck} onRemove={(line) => setRows((r) => r.filter((x) => x.line !== line))} />
+            <RowsTable rows={summary.rows} source={summary.source} followers={summary.followers} onPickReference={pickReference} locked={!!busy || parsing || needsCheck} onRemove={(line) => setRows((r) => r.filter((x) => x.line !== line))} />
           )}
         </div>
       </div>
@@ -365,7 +370,7 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
   );
 }
 
-function RowsTable({ rows, onRemove, onPickReference, locked }: { rows: BatchRow[]; onRemove: (line: number) => void; onPickReference: (line: number) => Promise<void>; locked: boolean }) {
+function RowsTable({ rows, source, followers, onRemove, onPickReference, locked }: { rows: BatchRow[]; source: BatchRow | null; followers: ReadonlySet<BatchRow>; onRemove: (line: number) => void; onPickReference: (line: number) => Promise<void>; locked: boolean }) {
   const parent = useRef<HTMLDivElement | null>(null);
   const v = useVirtualizer({ count: rows.length, getScrollElement: () => parent.current, estimateSize: () => 52, overscan: 10 });
   return (
@@ -395,7 +400,8 @@ function RowsTable({ rows, onRemove, onPickReference, locked }: { rows: BatchRow
                     <span className="flex items-center gap-1 text-xs text-ink-2" title={r.referenceName ?? r.reference}>
                       <ImageIcon className="size-3 shrink-0" aria-hidden /> <span className="truncate">{r.referenceName ?? r.reference.split(/[\\/]/).pop()}</span>
                     </span>
-                  ) : null}
+                  ) : source === r ? <span className="block truncate text-xs text-ink-2">{t("Tạo ảnh cho các dòng sau")}</span>
+                    : followers.has(r) ? <span className="block truncate text-xs text-ink-2">{t("Dùng ảnh từ dòng đầu")}</span> : null}
                 </span>
                 <span className="text-sm text-ink-2">{r.kind === "image" ? t("Ảnh") : "Video"}</span>
                 <span className="text-sm text-ink-2">{r.mode === "text" ? t("Từ chữ") : t("Từ ảnh")}</span>
@@ -524,7 +530,7 @@ export function BatchRun({ batch }: { batch: Batch }) {
                     {j.prompt}
                   </span>
                   <span className="flex flex-col items-start gap-0.5">
-                    <Pill tone={JOB_TONE[j.state]}>{jobLabel(j.state)}</Pill>
+                    <Pill tone={JOB_TONE[j.state]}>{batch.settings.firstImageReference && j.state === "queued" && j.mode === "reference" && !j.referenceIds.length ? t("Chờ ảnh từ dòng đầu") : jobLabel(j.state)}</Pill>
                     {ph >= 0 && <span className="text-[11px] text-ink-2">{t(PHASES[ph])}</span>}
                   </span>
                   <span className="flex min-w-0 items-center gap-2 text-sm text-ink-2">

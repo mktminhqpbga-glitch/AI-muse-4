@@ -1,10 +1,11 @@
 import type { SecretStore } from "../shared/platform";
+import fs from "node:fs";
 import { buildMessage } from "../shared/musePrompts";
 import { museExtendEligibility, museExtendPathReason, museWaitReason, validateMuseExtend, nextMuseChainStep, MUSE_EXTEND_MAX_STEPS, MUSE_EXTEND_TIMEOUT_MS } from "../shared/museExtend";
 import { createHash, randomBytes } from "node:crypto";
 import { onGenericFailure, onQuotaLimit, isExpiredTimedState, acceptsWork, ACCOUNT_LABEL } from "../shared/accountMachine";
 import { enabledCapabilities, VERIFIED_CAPABILITIES, VIBES_CAPABILITIES } from "../shared/capabilities";
-import { COOLDOWN_MS, FAIL_LIMIT, FAIL_WINDOW_MS, QUOTA_AUTO_READS_MAX } from "../shared/constants";
+import { COOLDOWN_MS, FAIL_LIMIT, FAIL_WINDOW_MS, QUOTA_AUTO_READS_MAX, REF_MAX_BYTES } from "../shared/constants";
 import { failQuotaRead, mergeQuotaRead, quotaBlock, quotaRank, quotaReadReason, quotaView, quotaWantsStartupRead } from "../shared/quota";
 import { autoWorkOf, ROTATION_NOTES, rotationWaitNote, type AutoWork } from "../shared/employee/accounts";
 import { isTaskTurnRequest } from "../shared/employee/tasks";
@@ -47,7 +48,7 @@ import { CHAT_ATTACH_MAX, CHAT_ATTACH_TOTAL_MAX, validateChatPrompt } from "../s
 import { ExecutionManager, type HttpTimings } from "./execution";
 import { GW_CONV_PREFIX, HttpJobRunner, httpSourceFp } from "./httpRunner";
 import type { HttpChannel } from "./adapter/muse/httpChannel";
-import { summarize } from "../shared/batchParse";
+import { planBatch } from "../shared/batchParse";
 import type {
   Account,
   AccountState,
@@ -199,6 +200,7 @@ export class Coordinator {
   repo: Repo;
   private leases = new Map<string, Lease>();
   private running = new Map<string, { accountId: string; abort: AbortController; promise: Promise<void>; path: ExecPath; site: Site }>();
+  private batchReferenceImports = new Map<string, Promise<void>>();
   /** Build 2.0 — HTTP path state, channel pump, probes (in memory). */
   readonly exec: ExecutionManager;
   private http: HttpJobRunner;
@@ -859,7 +861,14 @@ export class Coordinator {
     }
 
     // A job with a live run is never assigned again, whatever its stored state says.
-    const queuedRows = this.repo.jobsInStates(["queued"]).filter((j) => !this.running.has(j.id) && (j.site !== "vibes" || !!this.d.vibesFor));
+    const referenceBatches = new Map<string, boolean>();
+    const queuedRows = this.repo.jobsInStates(["queued"]).filter((j) => {
+      if (this.running.has(j.id) || (j.site === "vibes" && !this.d.vibesFor)) return false;
+      if (!j.batchId || j.mode !== "reference" || j.referenceIds.length) return true;
+      if (!referenceBatches.has(j.batchId)) referenceBatches.set(j.batchId, !!this.repo.getBatch(j.batchId)?.settings.firstImageReference);
+      return !referenceBatches.get(j.batchId);
+    });
+    for (const [batchId, waitsForReference] of referenceBatches) if (waitsForReference) this.prepareBatchReference(batchId);
     const now = this.now();
     // 2) R71/R103: due Usage reads first — they take the account's `quota` lease synchronously (UI sends wait, HTTP runs).
     this.startQuotaReads(accounts, proxies, queuedRows, now);
@@ -1054,9 +1063,10 @@ export class Coordinator {
 
   /** Waits for all in-flight work (tests). */
   async idle(): Promise<void> {
-    while (this.running.size || this.quotaRuns.size) {
+    while (this.running.size || this.quotaRuns.size || this.batchReferenceImports.size) {
       await Promise.all([...this.running.values()].map((r) => r.promise.catch(() => undefined)));
       await Promise.all([...this.quotaRuns]);
+      await Promise.all([...this.batchReferenceImports.values()]);
     }
   }
 
@@ -2182,17 +2192,17 @@ export class Coordinator {
     const b = this.repo.getBatch(batchId);
     if (!b) throw new CommandError("Không còn lô này", "not_found");
     if (b.state !== "draft") throw new CommandError("Lô đã bắt đầu", "state");
-    const summary = summarize(b.rows);
-    if (summary.batchError) throw new CommandError(summary.batchError);
-    const valid = b.rows.filter((r) => !r.error);
-    if (!valid.length) throw new CommandError("Không có dòng hợp lệ để chạy");
     const caps = enabledCapabilities(this.repo.listAccounts());
+    const plan = planBatch(b.rows, !!b.settings.firstImageReference, caps);
+    if (plan.batchError) throw new CommandError(plan.batchError);
+    const valid = plan.rows.filter((r) => !r.error);
+    if (!valid.length) throw new CommandError("Không có dòng hợp lệ để chạy");
     this.repo.tx(() => {
       for (const r of valid) {
         const mode = r.reference ? "reference" : r.mode;
         if (!caps[`${r.kind}.${mode}` as CapabilityKey]) throw new CommandError(`Dòng ${r.line}: chế độ chưa hỗ trợ`);
         const refId = r.reference ? refMap.get(r.reference) : undefined;
-        if (mode === "reference" && !refId) throw new CommandError(`Dòng ${r.line}: không đọc được ảnh tham chiếu`);
+        if (mode === "reference" && !refId && !plan.followers.has(r)) throw new CommandError(`Dòng ${r.line}: không đọc được ảnh tham chiếu`);
         for (let k = 0; k < r.repeat; k++) {
           this.repo.insertJob({
             batchId,
@@ -2214,6 +2224,50 @@ export class Coordinator {
     this.emitBatch(batchId);
     this.requestSchedule();
     return this.repo.getBatch(batchId)!;
+  }
+
+  /** The source is the first inserted job of this batch, including after restart and manual retry. */
+  private prepareBatchReference(batchId: string): void {
+    if (this.batchReferenceImports.has(batchId)) return;
+    const source = this.repo.firstJobForBatch(batchId);
+    if (!source || source.state === "failed" || source.state === "cancelled") {
+      this.failBatchReferenceWaiters(batchId, "Dòng đầu chưa tạo được ảnh tham chiếu");
+      return;
+    }
+    if (source.state !== "completed") return;
+
+    const work = (async () => {
+      const asset = this.repo.firstImageForJob(source.id);
+      if (!asset || asset.trashedAt || fs.statSync(asset.path).size > REF_MAX_BYTES) throw new Error("Batch source image unavailable");
+      const stored = await this.media().importReference(fs.readFileSync(asset.path));
+      if (this.stopped) return;
+      if (stored.sha256 !== asset.sha256 || !stored.mime.startsWith("image/")) throw new Error("Batch source image changed");
+      const attached = this.repo.tx(() => {
+        const waiters = this.repo.jobsForBatch(batchId, ["queued", "held"]).filter((job) => job.mode === "reference" && !job.referenceIds.length);
+        if (!waiters.length) return [];
+        const ref = this.repo.reuseRef({ ...stored, now: this.now() });
+        return waiters.map((job) => this.repo.updateJob(job.id, { referenceIds: [ref.id] }, this.now()));
+      });
+      for (const job of attached) this.emitJob(job);
+    })().catch((e) => {
+      if (this.stopped) return;
+      this.d.log("warn", "batch", "Could not import the first image", { batchId, error: redact(e) });
+      this.failBatchReferenceWaiters(batchId, "Không đọc được ảnh tham chiếu từ dòng đầu");
+    }).finally(() => {
+      this.batchReferenceImports.delete(batchId);
+      this.requestSchedule();
+    });
+    this.batchReferenceImports.set(batchId, work);
+  }
+
+  private failBatchReferenceWaiters(batchId: string, errorMessage: string): void {
+    const failed = this.repo.tx(() => this.repo.jobsForBatch(batchId, ["queued"])
+      .filter((job) => job.mode === "reference" && !job.referenceIds.length)
+      .map((job) => this.repo.updateJob(job.id, { state: "failed", errorClass: "UNKNOWN", errorMessage, completedAt: this.now(), seen: false }, this.now())));
+    if (!failed.length) return;
+    for (const job of failed) this.emitJob(job);
+    this.emitCounts();
+    this.onBatchJobChanged(batchId);
   }
 
   pauseBatch(id: string): Batch {

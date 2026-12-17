@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { parseBatchText } from "../shared/batchParse";
+import { parseBatchText, planBatch } from "../shared/batchParse";
 import { CHAT_ATTACH_FILE_MAX, canPreviewText, extOf, outputExt, sanitizeFilename } from "../shared/chat";
 import { REF_MAX_BYTES } from "../shared/constants";
 import { enabledCapabilities } from "../shared/capabilities";
@@ -63,8 +63,7 @@ export class Services {
       if (e instanceof InvalidMediaError) throw new CommandError(e.message);
       throw e;
     }
-    const existing = this.d.repo.findRefBySha(imported.sha256);
-    const ref = existing ?? this.d.repo.insertRef({ sha256: imported.sha256, path: imported.path, mime: imported.mime, width: imported.width, height: imported.height, bytes: imported.bytes, now: this.now() });
+    const ref = this.d.repo.reuseRef({ ...imported, now: this.now() });
     return { ...ref, durationMs: imported.durationMs, url: `muse-media://ref/${ref.id}`, name };
   }
 
@@ -169,8 +168,10 @@ export class Services {
   async startBatch(id: string): Promise<Batch> {
     const b = this.d.repo.getBatch(id);
     if (!b) throw new CommandError("Không còn lô này", "not_found");
+    const plan = planBatch(b.rows, !!b.settings.firstImageReference, enabledCapabilities(this.d.repo.listAccounts()));
+    if (plan.batchError) throw new CommandError(plan.batchError);
     const refMap = new Map<string, string>();
-    for (const r of b.rows) {
+    for (const r of plan.rows) {
       if (r.error || !r.reference || refMap.has(r.reference)) continue;
       try {
         const ref = await this.addReferencePath(r.reference);

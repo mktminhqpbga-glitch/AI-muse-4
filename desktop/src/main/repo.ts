@@ -646,6 +646,10 @@ export class Repo {
     const where = states?.length ? ` AND state IN (${states.map(() => "?").join(",")})` : "";
     return (this.db.prepare(`SELECT * FROM jobs WHERE batch_id=?${where} ORDER BY seq`).all(batchId, ...(states ?? [])) as Row[]).map(this.mapJob);
   }
+  firstJobForBatch(batchId: string): JobRow | null {
+    const row = this.db.prepare("SELECT * FROM jobs WHERE batch_id=? ORDER BY seq LIMIT 1").get(batchId) as Row | undefined;
+    return row ? this.mapJob(row) : null;
+  }
   jobsForChain(chainId: string): JobRow[] {
     return (this.db.prepare("SELECT * FROM jobs WHERE chain_id=? ORDER BY step_index, seq").all(chainId) as Row[]).map(this.mapJob);
   }
@@ -839,6 +843,9 @@ export class Repo {
       .run(id, r.sha256, r.path, r.mime, r.width, r.height, r.bytes, r.kind ?? (r.mime.startsWith("video/") ? "video" : "image"), r.filename ?? null, r.now);
     return this.getRef(id)!;
   }
+  reuseRef(r: Omit<ReferenceFile, "id"> & { now: number }): ReferenceFile {
+    return this.findRefBySha(r.sha256) ?? this.insertRef(r);
+  }
 
   // ---------- assets ----------
   private mapAsset = (r: Row): Asset => ({
@@ -892,6 +899,10 @@ export class Repo {
   }
   assetsForJob(jobId: string): Asset[] {
     return (this.db.prepare(`${ASSET_SELECT} WHERE a.job_id=? ORDER BY a.created_at`).all(jobId) as Row[]).map(this.mapAsset);
+  }
+  firstImageForJob(jobId: string): Asset | null {
+    const row = this.db.prepare(`${ASSET_SELECT} WHERE a.job_id=? AND a.kind='image' ORDER BY a.rowid LIMIT 1`).get(jobId) as Row | undefined;
+    return row ? this.mapAsset(row) : null;
   }
   /** One query for a whole list page (R119): same rows and order per job as assetsForJob, without one statement per row. */
   assetsForJobs(jobIds: readonly string[]): Map<string, Asset[]> {

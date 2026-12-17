@@ -20,7 +20,7 @@ const rowSchema = z.object({
   repeat: z.number().int(),
   error: z.string().nullable(),
 });
-const batchSettings = z.object({ kind, mode, accountPref, repeat: z.number().int().min(1).max(4) });
+const batchSettings = z.object({ kind, mode, accountPref, repeat: z.number().int().min(1).max(4), firstImageReference: z.boolean().optional() });
 // Build 4.0 — employees and their tasks. Main re-checks every rule (names, limits, scope); these only bound sizes.
 const taskState = z.enum(["queued", "running", "waiting_account", "done", "failed", "cancelled"]);
 const applyMode = z.enum(["merge", "clean"]);

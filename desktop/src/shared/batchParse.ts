@@ -63,6 +63,7 @@ export function looksLikeCsv(text: string, fileName?: string): boolean {
 const missingReference = "Chế độ “Từ ảnh” cần đường dẫn ảnh tham chiếu";
 const referenceNotFound = "Không tìm thấy ảnh tham chiếu";
 const multipleReferences = "Mỗi dòng chỉ nhận một ảnh tham chiếu";
+const unsupportedMode = "Chế độ chưa hỗ trợ trên phiên bản Muse hiện tại";
 
 function unquotePath(path: string): string {
   return path.trim().replace(/^(?:"([\s\S]*)"|'([\s\S]*)'|\x60([\s\S]*)\x60|<([\s\S]*)>)$/, (_match, double, single, code, angle) => double ?? single ?? code ?? angle);
@@ -76,15 +77,15 @@ function referenceLine(line: string): string | null {
   return /^(?:file:\/\/|~?[\/]|[a-z]:[\\/]|\\\\)/i.test(path) && !path.startsWith("//") && /\.(?:png|jpe?g|webp)$/i.test(path) ? path : null;
 }
 
-function validateRow(row: BatchRow, opts: Pick<ParseOptions, "fileExists" | "capabilities">): BatchRow {
+function validateRow(row: BatchRow, opts: Pick<ParseOptions, "fileExists" | "capabilities">, waitsForFirstImage = false): BatchRow {
   const p = validatePrompt(row.prompt);
   let error: string | null = null;
   if (!row.prompt.trim()) error = "Thiếu prompt";
   else if (!p.ok) error = p.reason;
   else if (row.repeat < REPEAT_MIN || row.repeat > REPEAT_MAX || !Number.isInteger(row.repeat)) error = `Số lần lặp phải từ ${REPEAT_MIN} đến ${REPEAT_MAX}`;
-  else if (row.mode === "reference" && !row.reference) error = missingReference;
+  else if (row.mode === "reference" && !row.reference && !waitsForFirstImage) error = missingReference;
   else if (row.reference && !opts.fileExists(row.reference)) error = referenceNotFound;
-  else if (!opts.capabilities[capKey(row.kind, row.mode)]) error = "Chế độ chưa hỗ trợ trên phiên bản Muse hiện tại";
+  else if (!opts.capabilities[capKey(row.kind, row.mode)]) error = unsupportedMode;
   return { ...row, prompt: p.ok ? p.value : row.prompt.trim(), error };
 }
 
@@ -175,6 +176,27 @@ export function summarize(rows: BatchRow[]): ParseResult {
   const totalJobs = valid.reduce((s, r) => s + r.repeat, 0);
   const batchError = totalJobs > BATCH_MAX_JOBS ? `Tối đa ${formatNumber(BATCH_MAX_JOBS)} lượt/lô (đang là ${formatNumber(totalJobs)})` : null;
   return { rows, validCount: valid.length, errorCount: rows.length - valid.length, totalJobs, batchError };
+}
+
+/** The preview and execution use the same plan. An explicit attachment on a later row still wins. */
+export function planBatch(rows: BatchRow[], useFirstImage: boolean, capabilities: ParseOptions["capabilities"]) {
+  const followers = new Set<BatchRow>();
+  if (!useFirstImage || !rows.length) return { ...summarize(rows), source: null, followers };
+  const opts = { fileExists: () => true, capabilities }; // Explicit files already carry the validation from import.
+  const planned = rows.map((row, index) => {
+    const first = index === 0;
+    if (!first && row.reference) return row;
+    const updated: BatchRow = first
+      ? { ...row, kind: "image", mode: row.reference ? "reference" : "text", repeat: 1 }
+      : { ...row, mode: "reference" };
+    const checked = !row.error || row.error === missingReference || row.error === unsupportedMode ? validateRow(updated, opts, !first) : updated;
+    if (!first && !checked.error) followers.add(checked);
+    return checked;
+  });
+  const source = planned[0];
+  const summary = summarize(planned);
+  const batchError = summary.batchError ?? (source.error ? "Sửa dòng đầu để tạo ảnh tham chiếu" : !followers.size ? "Cần ít nhất một dòng dùng ảnh từ dòng đầu" : null);
+  return { ...summary, batchError, source, followers };
 }
 
 export const CSV_SAMPLE = 'prompt,kind,mode,reference,repeat\n"Một tách cà phê trên bàn gỗ, ánh sáng buổi sáng",image,text,,2\n"Làm cho chiếc cốc màu xanh lá nhạt",image,reference,C:\\Anh\\coc.jpg,1\n"Hơi nước bốc lên chậm, máy quay đứng yên",video,reference,C:\\Anh\\coc.jpg,1\n';

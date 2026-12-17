@@ -340,6 +340,86 @@ describe("Build 2.0 — chat over the direct channel (R81–R85, R93–R95)", ()
 });
 
 describe("Build 2.0 — images/videos over HTTP and path selection (R86–R92)", () => {
+  it("runs the first row once and sends its first saved image with every dependent batch row", async () => {
+    const firstImage = fs.readFileSync(path.resolve(import.meta.dirname, "fixtures/media/coffee.jpg"));
+    const secondImage = fs.readFileSync(path.resolve(import.meta.dirname, "fixtures/media/flowers.jpg"));
+    h = makeHarness({ gw: () => ({ completeMs: 250, reply: (prompt) => prompt.startsWith("Generate an image:") ? {
+      text: "Two options",
+      files: [{ name: "first.jpg", mime: "image/jpeg", bytes: firstImage }, { name: "second.jpg", mime: "image/jpeg", bytes: secondImage }],
+    } : defaultFakeReply(prompt) }) });
+    const ids = await seedAccounts(h, ["Mây", "Sương"]);
+    const sent = () => ids.flatMap((id) => h.gwCfg(id).sent ?? []);
+    const settings = { kind: "video", mode: "text", repeat: 1, accountPref: "auto", firstImageReference: true } as const;
+    const rows = ["Make the source", "Move closer", "Move away"].map((prompt, index) => ({
+      line: index + 1, prompt, kind: "video" as const, mode: "text" as const, repeat: index === 0 ? 3 : 1, reference: null, error: null,
+    }));
+    const batch = h.coord.saveDraft({ name: "Use first image", settings, rows });
+    h.coord.startBatch(batch.id, new Map());
+    const jobs = h.repo.jobsForBatch(batch.id);
+    expect(jobs.map(({ kind, mode }) => [kind, mode])).toEqual([["image", "text"], ["video", "reference"], ["video", "reference"]]);
+    await until(() => h.repo.getJob(jobs[0].id)?.state === "generating");
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0].prompt).toBe("Generate an image: Make the source");
+    expect(h.repo.getJob(jobs[0].id)?.state).toBe("generating");
+    expect(jobs.slice(1).map((j) => h.repo.getJob(j.id)?.state)).toEqual(["queued", "queued"]);
+    await until(() => jobs.every(({ id }) => settled(id)));
+    expect(h.repo.getBatch(batch.id)).toMatchObject({ state: "done", counts: { completed: 3 } });
+    expect(h.repo.assetsForJob(jobs[0].id)).toHaveLength(2);
+    const videos = sent().filter(({ prompt }) => prompt.startsWith("Animate the attached image"));
+    expect(videos).toHaveLength(2);
+    for (const video of videos) expect(video.items[0]).toMatchObject({ type: "image", data_base64: firstImage.toString("base64") });
+  });
+
+  it("fails unsent dependent rows if the source fails and lets a batch retry create the source again", async () => {
+    let failSource = true;
+    h = makeHarness({ gw: () => ({ reply: (prompt) => failSource ? { status: "failed", text: "The image service failed" } : defaultFakeReply(prompt) }) });
+    const [account] = await seedAccounts(h, ["Mây"]);
+    const settings = { kind: "video", mode: "text", repeat: 1, accountPref: account, firstImageReference: true } as const;
+    const rows = ["Make the source", "Animate the source"].map((prompt, index) => ({
+      line: index + 1, prompt, kind: "video" as const, mode: "text" as const, repeat: 1, reference: null, error: null,
+    }));
+    const batch = h.coord.saveDraft({ name: "Retry source", settings, rows });
+    h.coord.startBatch(batch.id, new Map());
+    const [source, follower] = h.repo.jobsForBatch(batch.id);
+    await until(() => settled(source.id) && settled(follower.id));
+    expect(h.repo.getJob(follower.id)).toMatchObject({ state: "failed", errorMessage: "Dòng đầu chưa tạo được ảnh tham chiếu" });
+    expect(h.gwCfg(account).sent).toHaveLength(1);
+
+    failSource = false;
+    h.coord.retryFailed(batch.id);
+    await until(() => settled(source.id) && settled(follower.id));
+    expect(h.repo.getBatch(batch.id)).toMatchObject({ state: "done", counts: { completed: 2 } });
+    expect(h.gwCfg(account).sent).toHaveLength(3);
+  });
+
+  it("recovers the source image after restarting a paused batch without sending the first job again", async () => {
+    h = makeHarness({ gw: () => ({ completeMs: 150 }) });
+    const [account] = await seedAccounts(h, ["Mây"]);
+    const settings = { kind: "video", mode: "text", repeat: 1, accountPref: account, firstImageReference: true } as const;
+    const rows = ["Make the source", "Animate the source"].map((prompt, index) => ({
+      line: index + 1, prompt, kind: "video" as const, mode: "text" as const, repeat: 1, reference: null, error: null,
+    }));
+    const batch = h.coord.saveDraft({ name: "Resume source", settings, rows });
+    h.coord.startBatch(batch.id, new Map());
+    const [source, follower] = h.repo.jobsForBatch(batch.id);
+    await until(() => h.repo.getJob(source.id)?.state === "generating");
+    h.coord.pauseBatch(batch.id);
+    await until(() => h.repo.getJob(source.id)?.state === "completed");
+    await h.coord.idle();
+    expect(h.repo.getJob(follower.id)).toMatchObject({ state: "held", referenceIds: [] });
+    expect(h.gwCfg(account).sent).toHaveLength(1);
+
+    const dir = h.dir;
+    h.close();
+    h = makeHarness({ dir, gw: () => ({}) });
+    h.coord.recover();
+    h.coord.resumeBatch(batch.id);
+    await until(() => h.repo.getJob(follower.id)?.state === "completed");
+    expect(h.repo.getBatch(batch.id)).toMatchObject({ state: "done", counts: { completed: 2 } });
+    expect(h.gwCfg(account).sent).toHaveLength(1);
+    expect(h.gwCfg(account).sent?.[0].items[0]).toMatchObject({ type: "image" });
+  });
+
   it("imports a local library image and sends its bytes as an HTTP video reference", async () => {
     h = makeHarness({ gw: () => ({}) });
     const [account] = await seedAccounts(h, ["Mây"]);

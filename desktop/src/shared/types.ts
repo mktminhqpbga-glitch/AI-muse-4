@@ -250,6 +250,7 @@ export interface BatchSettings {
   mode: JobMode;
   accountPref: string; // "auto" or account id
   repeat: number;
+  firstImageReference?: boolean;
 }
 
 export interface BatchRow {
