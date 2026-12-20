@@ -35,7 +35,7 @@ import {
 import { DISK_PAUSE_BYTES, DISK_WARN_BYTES, IMAGE_TIMEOUT_MS, VIDEO_EDIT_TIMEOUT_MS, LEASE_RELEASE_WAIT_MS, PRIORITY_BATCH, PRIORITY_BUMPED, PRIORITY_STANDALONE, REF_MAX_PER_JOB, REPEAT_MAX, REPEAT_MIN, VIDEO_TIMEOUT_MS } from "../shared/constants";
 import { t } from "../shared/i18n";
 import { dayKey, formatDate, formatNumber, formatTime, formatUntil } from "../shared/format";
-import { AFTER_SUBMIT, assertTransition, ERROR_LABEL, isRetryableError, JOB_LABEL, PRE_SUBMIT, publicJob, TERMINAL } from "../shared/jobMachine";
+import { AFTER_SUBMIT, assertTransition, canImportHttpMedia, ERROR_LABEL, isRetryableError, JOB_LABEL, PRE_SUBMIT, publicJob, TERMINAL } from "../shared/jobMachine";
 import { parseProxyList, maskIp, type ProxyImportResult } from "../shared/proxyParse";
 import { redact, registerSecret } from "../shared/redact";
 import { downloadRetryDelay, preSubmitRetryDelay } from "../shared/retry";
@@ -416,6 +416,11 @@ export class Coordinator {
     }
     for (const a of this.repo.listAccounts()) {
       if (a.state === "busy" || a.state === "logging_in" || a.state === "takeover") this.setAccount(a.id, { state: "ready", stateUntil: null });
+    }
+    // Older retries could mark a paused batch running without releasing its held jobs.
+    // Restore the Resume button without automatically sending work the user paused.
+    for (const id of new Set(nonTerminal.filter((j) => j.state === "held" && j.site === "muse").map((j) => j.batchId))) {
+      if (id && this.repo.getBatch(id)?.state === "running") this.pauseBatch(id);
     }
     const review = this.repo.countJobs(["needs_review"]);
     this.media().cleanupOrphans(new Set(this.repo.jobsInStates(["submitting", "submitted", "generating", "downloading", "download_retry"]).map((j) => j.id)));
@@ -808,6 +813,11 @@ export class Coordinator {
     if (!b) return;
     const c = b.counts;
     const open = c.total - c.completed - c.failed - c.cancelled - c.review;
+    // A history pickup can reopen a batch whose only unfinished rows were awaiting review.
+    if (b.state === "done" && open > 0) {
+      this.batchDoneNotified.delete(batchId);
+      this.repo.updateBatch(batchId, { state: "running" });
+    }
     if ((b.state === "running" || b.state === "cancelled") && open === 0 && c.running === 0) {
       const finalState = b.state === "cancelled" ? "cancelled" : "done";
       if (b.state !== finalState) this.repo.updateBatch(batchId, { state: finalState });
@@ -1159,6 +1169,7 @@ export class Coordinator {
     const batch = job.batchId ? this.repo.getBatch(job.batchId) : null;
     const alias = this.repo.getAccount(accountId)?.alias ?? null;
     const shas = this.repo.assetsForJob(jobId).map((a) => a.sha256);
+    let firstSha: string | undefined;
     for (let i = 0; i < media.length; i++) {
       let failures = 0;
       for (;;) {
@@ -1172,6 +1183,7 @@ export class Coordinator {
           const bytes = await adapter.download(media[i], signal);
           const chain = job.chainId ? { id: job.chainId, step: job.stepIndex ?? 1 } : null;
           const stored = await this.media().store({ jobId, n: i + 1, bytes, expectedKind: job.kind, batchName: batch?.name ?? null, at: this.now(), existingShas: shas, chain });
+          firstSha ??= "duplicateOf" in stored ? stored.duplicateOf : stored.sha256;
           if ("duplicateOf" in stored) {
             this.repo.endAttempt(att, { endedAt: this.now(), outcome: "duplicate" });
             break;
@@ -1198,6 +1210,7 @@ export class Coordinator {
         }
       }
     }
+    this.repo.pinBatchImage(batch, job, firstSha);
     this.media().cleanupStaging(jobId);
     if (job.chainId) this.completeChainStep(jobId);
     else this.setJob(jobId, "completed", { errorClass: null, errorMessage: null, completedAt: this.now() });
@@ -2093,6 +2106,7 @@ export class Coordinator {
     if (isTaskTurnRequest(j.clientRequestId)) throw new CommandError(STAFF_TURN_RETRY, "state");
     if (j.state === "failed" && !isRetryableError(j.errorClass)) throw new CommandError("Muse đã từ chối nội dung này — sửa prompt rồi gửi lại", "state");
     if (j.state !== "failed" && j.state !== "cancelled") throw new CommandError(`Không thử lại được lượt ở trạng thái “${JOB_LABEL[j.state]}”`, "state");
+    if (j.batchId) return this.retryBatchJob(j);
     const out = this.setJob(j, "queued", { accountId: null, errorClass: null, errorMessage: null, preSubmitFailures: 0, downloadAttempts: 0, remoteRef: null, submitIntentAt: null, acceptedAt: null, completedAt: null, stateUntil: null });
     this.requestSchedule();
     return out;
@@ -2134,11 +2148,13 @@ export class Coordinator {
     if (resolution === "resend") {
       // Build 4.0 AC-TSK-06 — Muse may already have this turn: only “Chạy lại” at the task sends it again.
       if (isTaskTurnRequest(j.clientRequestId)) throw new CommandError(STAFF_TURN_RETRY, "state");
+      if (j.batchId) return this.retryBatchJob(j);
       const out = this.setJob(j, "queued", { accountId: null, remoteRef: null, submitIntentAt: null, acceptedAt: null, errorClass: null, errorMessage: null, preSubmitFailures: 0, downloadAttempts: 0 });
       this.requestSchedule();
       return out;
     }
-    if (!j.remoteRef || !j.accountId) throw new CommandError(j.site === "vibes" ? "Không có mã lượt Vibes để kiểm lại" : "Không có liên kết tới lượt bên Muse để nhập lại", "state");
+    const readable = j.execPath === "http" ? !!this.d.channelFor && canImportHttpMedia(j) : !!j.remoteRef;
+    if (!readable || !j.accountId) throw new CommandError(j.site === "vibes" ? "Không có mã lượt Vibes để kiểm lại" : "Không có liên kết tới lượt bên Muse để nhập lại", "state");
     const out = this.setJob(j, "downloading", { errorClass: null, errorMessage: null });
     this.requestSchedule();
     return out;
@@ -2237,8 +2253,10 @@ export class Coordinator {
     if (source.state !== "completed") return;
 
     const work = (async () => {
-      const asset = this.repo.firstImageForJob(source.id);
-      if (!asset || asset.trashedAt || fs.statSync(asset.path).size > REF_MAX_BYTES) throw new Error("Batch source image unavailable");
+      const pinned = this.repo.getBatch(batchId)?.settings.firstImageAssetId;
+      // Older completed batches predate the pinned output.
+      const asset = pinned ? this.repo.getAsset(pinned) : this.repo.firstImageForJob(source.id);
+      if (!asset || asset.jobId !== source.id || asset.kind !== "image" || asset.trashedAt || fs.statSync(asset.path).size > REF_MAX_BYTES) throw new Error("Batch source image unavailable");
       const stored = await this.media().importReference(fs.readFileSync(asset.path));
       if (this.stopped) return;
       if (stored.sha256 !== asset.sha256 || !stored.mime.startsWith("image/")) throw new Error("Batch source image changed");
@@ -2317,20 +2335,59 @@ export class Coordinator {
     return this.repo.getBatch(id)!;
   }
 
-  retryFailed(id: string): Batch {
-    this.mustBatch(id);
-    let n = 0;
-    this.repo.tx(() => {
-      for (const j of this.repo.jobsForBatch(id, ["failed"])) {
-        if (!isRetryableError(j.errorClass)) continue; // AC-BAT-04
-        this.repo.updateJob(j.id, { state: "queued", accountId: null, errorClass: null, errorMessage: null, preSubmitFailures: 0, downloadAttempts: 0, remoteRef: null, submitIntentAt: null, acceptedAt: null, completedAt: null }, this.now());
-        n++;
+  retryFailed(id: string, restartSource = false): Batch {
+    return this.retryBatchJobs(this.mustBatch(id), null, restartSource);
+  }
+
+  private retryBatchJob(job: JobRow): JobRow {
+    this.retryBatchJobs(this.mustBatch(job.batchId!), job, false);
+    return this.mustJob(job.id);
+  }
+
+  /** A single retry respects Pause. The batch button explicitly resumes the held work too.
+   * Only failed rows still missing the shared image depend on a new source attempt. */
+  private retryBatchJobs(batch: Batch, single: JobRow | null, restartSource: boolean): Batch {
+    const id = batch.id;
+    const jobs = this.repo.jobsForBatch(id);
+    const source = batch.settings.firstImageReference ? jobs[0] : undefined;
+    const selected = new Set(single ? [single.id] : jobs.filter((j) => j.state === "failed" && isRetryableError(j.errorClass)).map((j) => j.id));
+    const dependent = (j: JobRow) => j.id !== source?.id && j.mode === "reference" && !j.referenceIds.length;
+    if (source && selected.has(source.id)) {
+      for (const j of jobs) {
+        if (dependent(j) && j.state === "failed" && isRetryableError(j.errorClass)) selected.add(j.id);
       }
-      if (n) this.repo.updateBatch(id, { state: "running" });
+    } else if (source && jobs.some((j) => selected.has(j.id) && dependent(j))) {
+      if (source.state === "cancelled" && !single && restartSource) selected.add(source.id);
+      else if (source.state === "cancelled" || source.state === "failed") {
+        if (single || source.state === "cancelled") throw new CommandError("Cần tạo lại ảnh ở dòng đầu trước khi thử lại các dòng sau", "state");
+        // Content refusals cannot be retried. Independent jobs can still run.
+        for (const j of jobs) if (dependent(j)) selected.delete(j.id);
+      }
+    }
+    if (!selected.size) throw new CommandError("Không có lượt lỗi nào thử lại được", "state");
+    const stayPaused = batch.state === "paused" && !!single;
+    const changed = this.repo.tx(() => {
+      const out: JobRow[] = [];
+      for (const j of jobs) {
+        if (selected.has(j.id)) {
+          // New generation, not history pickup: never continue a prior HTTP chat or reuse its prompt.
+          out.push(this.repo.updateJob(j.id, {
+            state: stayPaused ? "held" : "queued", stateUntil: null, accountId: null, errorClass: null, errorMessage: null,
+            preSubmitFailures: 0, downloadAttempts: 0, remoteRef: null, submitIntentAt: null, acceptedAt: null,
+            startedAt: null, completedAt: null, execPath: null, remoteSessionId: null, baselineUserMsgs: null,
+            sentPrompt: null, conversationId: null, resultText: null, resultTextTruncated: false, choices: [],
+          }, this.now()));
+        } else if (!single && j.state === "held") {
+          out.push(this.repo.updateJob(j.id, { state: "queued" }, this.now()));
+        }
+      }
+      this.repo.updateBatch(id, { state: stayPaused ? "paused" : "running" });
+      return out;
     });
-    if (!n) throw new CommandError("Không có lượt lỗi nào thử lại được", "state");
     this.batchDoneNotified.delete(id);
-    this.afterBatchBulk(id);
+    for (const j of changed) this.emitJob(j);
+    this.emitBatch(id);
+    this.emitCounts();
     this.requestSchedule();
     return this.repo.getBatch(id)!;
   }

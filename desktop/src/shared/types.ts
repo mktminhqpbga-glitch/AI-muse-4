@@ -251,6 +251,8 @@ export interface BatchSettings {
   accountPref: string; // "auto" or account id
   repeat: number;
   firstImageReference?: boolean;
+  /** Output selected by the successful source turn. Written only by main, never supplied by drafts. */
+  firstImageAssetId?: string;
 }
 
 export interface BatchRow {

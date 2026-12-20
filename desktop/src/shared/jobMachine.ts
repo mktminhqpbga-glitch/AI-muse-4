@@ -1,4 +1,4 @@
-import type { ErrorClass, JobState } from "./types";
+import type { ErrorClass, Job, JobState } from "./types";
 
 // Spec §4.1 — job lifecycle.
 
@@ -151,6 +151,12 @@ export const ERROR_HINT: Partial<Record<ErrorClass, string>> = {
   ANOMALY_REPORTED: "Kiểm tài khoản trên Muse rồi cho chạy lại",
 };
 
+/** Only an accepted generation can be re-read from Muse via HTTP. Never expose its session ID. */
+export function canImportHttpMedia(job: Partial<Job> & { remoteSessionId?: unknown }): boolean {
+  return job.state === "needs_review" && job.site === "muse" && job.execPath === "http" && job.operation === "generate"
+    && (job.kind === "image" || job.kind === "video") && !!job.accountId && !!job.remoteSessionId && job.acceptedAt != null;
+}
+
 /**
  * R52 — what may leave the main process of a job: a Vibes batch id is a remote id, so the renderer only learns that a
  * remote reference exists (the “Kiểm lại trên Vibes” action needs that), never its value.
@@ -159,6 +165,6 @@ export function publicJob<T extends { site?: string; remoteRef: string | null }>
   // Build 2.0 R96: the Muse conversation id of an HTTP job (and its reconcile baseline) never leaves the main process.
   const { remoteSessionId: _sid, baselineUserMsgs: _base, sentPrompt: _sentPrompt, ...rest } = j as T & { remoteSessionId?: unknown; baselineUserMsgs?: unknown; sentPrompt?: unknown };
   const out = rest as T;
-  if (out.remoteRef) return { ...out, remoteRef: out.site === "vibes" ? "vibes" : "muse" };
+  if (out.remoteRef || canImportHttpMedia(j as Partial<Job>)) return { ...out, remoteRef: out.site === "vibes" ? "vibes" : "muse" };
   return out;
 }

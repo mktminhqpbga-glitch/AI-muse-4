@@ -1,7 +1,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { AlertTriangle, CheckCircle2, Download, FileText, FolderOpen, Image as ImageIcon, Layers, Pause, Play, Plus, RotateCcw, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { addBatchReference, canAddBatchReference, canPickBatchReference, CSV_SAMPLE, planBatch, summarize, type ParseResult } from "@shared/batchParse";
+import { addBatchReference, canAddBatchReference, canPickBatchReference, CSV_SAMPLE, planBatch, validDraftRows, type ParseResult } from "@shared/batchParse";
 import { VERIFIED_CAPABILITIES } from "@shared/capabilities";
 import { BATCH_MAX_JOBS, REPEAT_MAX } from "@shared/constants";
 import { formatDateTime, formatElapsed, formatNumber } from "@shared/format";
@@ -28,6 +28,7 @@ const BATCH_STATE: Record<Batch["state"], { label: string; tone: "neutral" | "ac
 };
 
 export function BatchList() {
+  const caps = useUi((s) => s.snap?.capabilities ?? VERIFIED_CAPABILITIES);
   const batches = useUi((s) => s.snap?.batches ?? []);
   const sorted = [...batches].sort((a, b) => b.createdAt - a.createdAt);
   const [del, setDel] = useState<Batch | null>(null);
@@ -59,7 +60,7 @@ export function BatchList() {
           {sorted.map((b) => {
             const st = BATCH_STATE[b.state];
             const c = b.counts;
-            const total = b.state === "draft" ? summarize(b.rows).totalJobs : c.total;
+            const total = b.state === "draft" ? planBatch(b.rows, !!b.settings.firstImageReference, caps).totalJobs : c.total;
             const done = c.completed;
             return (
               <li key={b.id}>
@@ -334,7 +335,7 @@ export function BatchEditor({ draft }: { draft?: Batch }) {
                 {t("Thêm ảnh cho các dòng chưa có ảnh")}
               </Button>}
               {summary.errorCount > 0 && (
-                <Button size="sm" variant="ghost" onClick={() => setRows((r) => r.filter((x) => !x.error))}>
+                <Button size="sm" variant="ghost" disabled={!!busy || parsing || needsCheck} onClick={() => setRows(validDraftRows(rows, summary))}>
                   {t("Bỏ các dòng lỗi")}
                 </Button>
               )}
@@ -429,7 +430,9 @@ export function BatchRun({ batch }: { batch: Batch }) {
   const accById = useMemo(() => new Map(accounts.map((a) => [a.id, a] as [string, Account])), [accounts]);
   const list = useJobList({ batchId: batch.id, order: "asc" }, { key: batch.id, matches: (j: Job) => j.batchId === batch.id, pageSize: 300 });
   const parent = useRef<HTMLDivElement | null>(null);
-  const [confirm, setConfirm] = useState<null | "cancel">(null);
+  const [confirm, setConfirm] = useState<null | "cancel" | "restartSource">(null);
+  const restartSource = batch.settings.firstImageReference && list.items[0]?.state === "cancelled";
+  const retry = (restartSource = false) => act("batch.retryFailed", { id: batch.id, restartSource }, t("Đã đưa các lượt lỗi vào hàng chờ"));
   const now = useNow(1000);
   const c = batch.counts;
   const st = BATCH_STATE[batch.state];
@@ -482,8 +485,8 @@ export function BatchRun({ batch }: { batch: Batch }) {
               </Button>
             )}
             {c.failed > 0 && (
-              <Button icon={<RotateCcw className="size-4" />} onClick={() => void act("batch.retryFailed", { id: batch.id }, t("Đã đưa các lượt lỗi vào hàng chờ"))}>
-                {t("Thử lại lượt lỗi")}
+              <Button icon={<RotateCcw className="size-4" />} disabled={!!batch.settings.firstImageReference && !list.items.length} onClick={() => restartSource ? setConfirm("restartSource") : void retry()}>
+                {batch.state === "paused" ? t("Thử lại và tiếp tục lô") : t("Thử lại lượt lỗi")}
               </Button>
             )}
             <Button icon={<FolderOpen className="size-4" />} onClick={() => void act("batch.openFolder", { id: batch.id })}>
@@ -522,7 +525,7 @@ export function BatchRun({ batch }: { batch: Batch }) {
               const acc = j.accountId ? accById.get(j.accountId) ?? null : null;
               const ph = jobPhase(j.state);
               const elapsed = j.startedAt ? (j.completedAt ?? now) - j.startedAt : null;
-              const a0 = j.assets[0];
+              const a0 = vi.index === 0 && batch.settings.firstImageAssetId ? j.assets.find((a) => a.id === batch.settings.firstImageAssetId) : j.assets[0];
               return (
                 <button key={j.id} type="button" onClick={() => setState({ detailJobId: j.id })} className="absolute inset-x-0 grid grid-cols-[56px_1fr_150px_130px_90px_64px] items-center border-b border-line px-3 text-left hover:bg-surface/70" style={{ top: vi.start, height: 60 }}>
                   <span className="font-mono text-xs text-ink-2">{vi.index + 1}</span>
@@ -550,6 +553,17 @@ export function BatchRun({ batch }: { batch: Batch }) {
           )}
         </div>
       </div>
+      <Confirm
+        open={confirm === "restartSource"}
+        title={t("Tạo lại ảnh ở dòng đầu?")}
+        body={t("Dòng đầu đã bị huỷ. Tạo lại ảnh để tiếp tục các dòng bị lỗi có thể tốn thêm hạn mức Muse.")}
+        confirmLabel={t("Tạo lại và tiếp tục")}
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => {
+          setConfirm(null);
+          void retry(true);
+        }}
+      />
       <Confirm
         open={confirm === "cancel"}
         title={t("Huỷ phần còn lại của lô?")}

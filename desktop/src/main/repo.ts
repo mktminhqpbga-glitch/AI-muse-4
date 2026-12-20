@@ -900,6 +900,14 @@ export class Repo {
   assetsForJob(jobId: string): Asset[] {
     return (this.db.prepare(`${ASSET_SELECT} WHERE a.job_id=? ORDER BY a.created_at`).all(jobId) as Row[]).map(this.mapAsset);
   }
+  // A previous attempt can leave partial downloads. Bind only the first file of the successful
+  // turn, including when it was deduplicated against a file already in the library.
+  pinBatchImage(batch: Batch | null, job: Job, firstSha: string | undefined): void {
+    if (!batch?.settings.firstImageReference || job.kind !== "image" || this.firstJobForBatch(batch.id)?.id !== job.id) return;
+    const asset = this.assetsForJob(job.id).find((a) => a.kind === "image" && a.sha256 === firstSha);
+    if (!asset) throw new Error("Missing batch source output");
+    this.updateBatch(batch.id, { settings: { ...batch.settings, firstImageAssetId: asset.id } });
+  }
   firstImageForJob(jobId: string): Asset | null {
     const row = this.db.prepare(`${ASSET_SELECT} WHERE a.job_id=? AND a.kind='image' ORDER BY a.rowid LIMIT 1`).get(jobId) as Row | undefined;
     return row ? this.mapAsset(row) : null;

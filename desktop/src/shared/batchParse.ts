@@ -199,4 +199,9 @@ export function planBatch(rows: BatchRow[], useFirstImage: boolean, capabilities
   return { ...summary, batchError, source, followers };
 }
 
+/** Filter using the displayed plan, preserving original modes and repeats when the switch is turned off. */
+export function validDraftRows(rows: BatchRow[], plan: ParseResult): BatchRow[] {
+  return rows.filter((_, index) => plan.rows[index]?.error === null);
+}
+
 export const CSV_SAMPLE = 'prompt,kind,mode,reference,repeat\n"Một tách cà phê trên bàn gỗ, ánh sáng buổi sáng",image,text,,2\n"Làm cho chiếc cốc màu xanh lá nhạt",image,reference,C:\\Anh\\coc.jpg,1\n"Hơi nước bốc lên chậm, máy quay đứng yên",video,reference,C:\\Anh\\coc.jpg,1\n';

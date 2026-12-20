@@ -183,7 +183,7 @@ describe("Build 2.0 — chat over the direct channel (R81–R85, R93–R95)", ()
     expect(h.repo.assetsForJob(img)).toHaveLength(1);
   });
 
-  it("live 01/11 + H53-04: a late image is collected; a missing file with an answer is retained for review after the grace", async () => {
+  it("live 01/11 + H53-04: a late image is collected; a missing file with an answer is retained for review at the image deadline", async () => {
     h = makeHarness({ gw: () => ({ reply: (p) => ({ ...defaultFakeReply(p), filesLateMs: p.includes("never") ? 60_000 : 60 }) }) });
     await seedAccounts(h, ["Mây"]);
     const [late] = h.coord.createJobs(textJob("ảnh đến muộn"));

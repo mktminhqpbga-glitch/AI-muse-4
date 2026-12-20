@@ -86,7 +86,7 @@ export const COMMANDS = {
   "batch.pause": z.object({ id }),
   "batch.resume": z.object({ id }),
   "batch.cancelRemaining": z.object({ id }),
-  "batch.retryFailed": z.object({ id }),
+  "batch.retryFailed": z.object({ id, restartSource: z.boolean().optional() }),
   "batch.delete": z.object({ id }),
   "batch.exportCsv": z.object({ id }),
   "batch.openFolder": z.object({ id }),

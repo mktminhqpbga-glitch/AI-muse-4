@@ -436,7 +436,7 @@ export class HttpJobRunner {
     });
     let lastDone: { at: number; updated: number | null } | null = null;
     let streamLostCounted = false;
-    // Muse can finish a text bubble while a video is still rendering. Keep reading within the job's deadline.
+    // Muse can finish a text bubble while an image or video is still rendering. Keep reading within the job's deadline.
     let mediaWaitSince: number | null = null;
     // A reply with no final answer message (files only, live 01/11): the conversation list must say done on two reads
     // a stable gap apart with the same output, so a list that still shows the previous turn never ends this one.
@@ -482,7 +482,9 @@ export class HttpJobRunner {
         }
         const m = this.matchJobTurn(hist, job, accountId);
         const turn = m.kind === "found" ? m.turn : null;
-        const files = () => mergeFiles(turn?.files ?? [], eventFiles);
+        // Live events are session-wide. A later message in the same chat must not supply
+        // attachments to a read-only pickup of an older turn.
+        const files = () => turn && turn !== hist!.turns.at(-1) ? turn.files : mergeFiles(turn?.files ?? [], eventFiles);
         // Workspace files of the turns before this one (an extend reply re-attaches its source: never the result).
         const result = (): { turn: GwTurn; files: GwFile[]; earlier: Set<string> } => ({ turn: turn!, files: files(), earlier: new Set(hist!.turns.slice(0, Math.max(0, hist!.turns.indexOf(turn!))).flatMap((x) => x.files.map((f) => f.path))) });
         const looksDone = !!turn && turnLooksDone(turn);
@@ -505,8 +507,8 @@ export class HttpJobRunner {
             if (!waitForMedia) return result();
             mediaWaitSince ??= Date.now();
             const reply = classifyMuseReply(turn.assistant?.text ?? "");
-            const videoMayArrive = kind === "video" && !turn.choices?.length && (reply === "unknown" || reply === "media_pending");
-            if (!videoMayArrive && Date.now() - mediaWaitSince >= t.mediaGraceMs) return result();
+            const mediaMayArrive = !turn.choices?.length && (reply === "unknown" || reply === "media_pending");
+            if (!mediaMayArrive && Date.now() - mediaWaitSince >= t.mediaGraceMs) return result();
           }
           if (!done || prev?.updated !== upd) lastDone = { at: Date.now(), updated: upd };
         } else lastDone = null;
@@ -669,6 +671,7 @@ export class HttpJobRunner {
     const batch = job.batchId ? this.o.repo.getBatch(job.batchId) : null;
     const shas = this.o.repo.assetsForJob(job.id).map((a) => a.sha256);
     const chain = job.chainId ? { id: job.chainId, step: job.stepIndex ?? 1 } : null;
+    let firstSha: string | undefined;
     for (let i = 0; i < picked.length; i++) {
       while (this.o.diskPaused()) {
         await sleep(5000, signal);
@@ -678,6 +681,7 @@ export class HttpJobRunner {
       if (!bytes) return;
       try {
         const stored = await this.o.media().store({ jobId: job.id, n: i + 1, bytes, expectedKind: job.kind === "video" ? "video" : "image", batchName: batch?.name ?? null, at: this.o.now(), existingShas: shas, chain });
+        firstSha ??= "duplicateOf" in stored ? stored.duplicateOf : stored.sha256;
         if ("duplicateOf" in stored) continue;
         shas.push(stored.sha256);
         const output = bindable ? museSandboxLocator(picked[i].f.path) : null;
@@ -689,6 +693,7 @@ export class HttpJobRunner {
         return;
       }
     }
+    this.o.repo.pinBatchImage(batch, job, firstSha);
     this.o.media().cleanupStaging(job.id);
     this.o.exec.recordSuccess(accountId);
     this.o.worked(accountId);

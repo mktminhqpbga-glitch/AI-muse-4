@@ -243,7 +243,7 @@ export function JobDrawer() {
                 <dd className="text-ink">{job.attemptNo}</dd>
                 <dt className="text-ink-2">{t("Liên kết {siteName}", { siteName })}</dt>
                 {/* A direct-channel job is tracked by its Muse conversation, which stays in the main process: no page link. */}
-                <dd className="text-ink">{job.remoteRef ? t("Có") : job.execPath === "http" ? t("Theo dõi qua kênh trực tiếp") : t("Chưa có")}</dd>
+                <dd className="text-ink">{job.execPath === "http" ? t("Theo dõi qua kênh trực tiếp") : job.remoteRef ? t("Có") : t("Chưa có")}</dd>
               </dl>
             </section>
             {(job.errorClass || job.errorMessage) && job.state !== "completed" && (

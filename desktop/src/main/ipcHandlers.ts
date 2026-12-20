@@ -216,7 +216,7 @@ export class IpcDispatcher {
       case "job.cancel":
         return c.cancelJob(a.jobId);
       case "job.retry":
-        return c.retryJob(a.jobId);
+        return publicJob(c.retryJob(a.jobId));
       case "job.retryNow":
         return c.retryNow(a.jobId);
       case "job.prioritize":
@@ -224,7 +224,7 @@ export class IpcDispatcher {
       case "job.changeAccount":
         return c.changeAccount(a.jobId, String(a.accountPref));
       case "job.resolveReview":
-        return c.resolveReview(a.jobId, a.resolution as "import" | "resend" | "dismiss");
+        return publicJob(c.resolveReview(a.jobId, a.resolution as "import" | "resend" | "dismiss"));
       case "job.get":
         return c.jobDetail(a.jobId);
       case "job.query": {
@@ -270,7 +270,7 @@ export class IpcDispatcher {
       case "batch.cancelRemaining":
         return c.cancelRemaining(a.id);
       case "batch.retryFailed":
-        return c.retryFailed(a.id);
+        return c.retryFailed(a.id, a.restartSource === true);
       case "batch.delete":
         c.deleteDraft(a.id);
         return null;
